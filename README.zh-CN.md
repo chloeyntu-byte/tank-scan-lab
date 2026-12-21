@@ -42,6 +42,14 @@ LC 谐振腔起振分析桌面工作台：在画布上放 N-port 电感、开关
 
 定义与验证见 [docs/TANK_SCAN.md](docs/TANK_SCAN.md)。
 
+**网表级运行与 VCO Design Studio 设计导入**（1.3.0 新增）
+
+- **Import DS design...**（顶栏）或 `--ds-import`：直接对 [VCO Design Studio](https://github.com/chloeyntu-byte/vco-design-studio) 与 [VCO TB Generator](https://github.com/chloeyntu-byte/vco-testbench-generator) 生成的测试台做 tank 扫描，支持平铺和分离层级，不用在画布上摆任何东西。来源可以是 Spectre 网表、Maestro 结果目录或 LIB CELL。自动识别 DUT、容器层级、零伏分离短接、各模块角色（gm 核心、电感、阵列、负载）、端口、尾电流节点和码参数，每项给出置信度和理由，都可以手动改。结果在常规 Tank Scan 视图中打开。
+- **无界面网表运行**（`--headless`）：同样的分析直接跑在 Spectre 网表上，不需要 Virtuoso、Maestro 和显示器。所有码在一个 Spectre 进程里完成，输出为有文档说明的 JSON/CSV。
+- **公共节点**（`--common S`）：源极不在交流地的尾电流核心，也能得到正确的 gm、G_neg 和起振裕量。
+- **公开分析 API 1.1**：`caplab.tank_scan.analyze_samples`、`result_record`、`module_records`、`write_results`，可在指定频率求值（`f_eval`），并给出变压器每一侧的单端口 Q。
+- **Open existing TB...**（顶栏）或 `--open-tb`：把已有的原理图和 Maestro 视图复制成新的私有 cell，查看后只改副本，原件只读。见 [docs/DIRECT_TB.md](docs/DIRECT_TB.md)。
+
 **另外包含：** 在用户自己的 Cadence 环境中导入 Touchstone（N-port）并放置 RF 器件；Z11 Studio 用于独立绘制 RLC 网络、节点分析、联动扫描和优化。
 
 ## 图集
@@ -56,6 +64,8 @@ LC 谐振腔起振分析桌面工作台：在画布上放 N-port 电感、开关
 | 各模块占 G_loss 的比例随码变化，旁边是结果表和损耗表。 | Capacitance 模式：多个观察频率下逐码的 C 和 Q。 |
 | ![8 位 INL / DNL](docs/screenshots/14-inl-dnl-8bit.png) | ![Light 主题](docs/screenshots/15-tank-light.png) |
 | Show → INL / DNL：首尾端点拟合的线性度（LSB），最差值显示在工具栏。 | Light 主题：窗口、画布和图表一起切换。 |
+| ![Import DS design：识别出的层级与角色](docs/screenshots/19-ds-import.png) | ![Import DS design：tank 扫描结果](docs/screenshots/20-ds-import-results.png) |
+| Import DS design：一个分离层级的测试台（脱敏测试网表），模块、角色、端口、尾节点和码扫描都已自动识别。 | **Run tank scan**：Spectre 在后台运行，结果在 Tank Scan 视图中打开。 |
 
 ## Z11 Studio
 
@@ -79,7 +89,7 @@ Z11 Studio 是随 Tank Scan Lab 提供的独立 RLC 网络工作台，用在完�
 
 Z11 Studio 另需 NumPy 1.17+、Matplotlib 3.3+。CMA-ES 优化可选安装 `cma`；差分进化和 NSGA 使用 NumPy。Python 3.6 可使用 NumPy 1.19.5、Matplotlib 3.3.4。主程序 Tk 测试使用 Python 3.6；Z11 GUI 使用本机已有的现代 Python 环境验证，其数值求解器也在 Python 3.6 / NumPy 1.19.5 下通过测试。
 
-原生库浏览、符号导入、SP 测量、模块电流损耗分析和 schematic 创建，需要用户自己的 Cadence Virtuoso/Maestro/Spectre、库映射、器件模型与许可证，仓库不提供。本产品不调用 EMX；提取网络请由用户提供 Touchstone 文件。
+原生库浏览、符号导入、SP 测量、模块电流损耗分析和 schematic 创建，需要用户自己的 Cadence Virtuoso/Maestro/Spectre、库映射、器件模型与许可证，仓库不提供。本产品不调用 EMX；提取网络请由用户提供 Touchstone 文件。无界面运行和 DS 导入做仿真时只需要 Spectre（及其许可证），不需要显示器；`--dry-run` 只需要 Python。从 LIB CELL 生成网表以及 **Open existing TB** 需要 Virtuoso。
 
 ## 安装与快速开始
 
@@ -132,6 +142,10 @@ bash caplab/z11/z11_launch
 | `CAPLAB_NATIVE_CDS_LIB` | 私有库映射文件的绝对路径，可选 |
 | `Z11_PYTHON` | Z11 解释器，可选；否则使用当前 GUI 解释器 |
 | `CAPLAB_Z11_PATH` | 外部 Z11 安装覆盖，可选；默认使用内置副本 |
+| `CAPLAB_SPECTRE` | 无界面运行和 DS 导入使用的 Spectre 命令；默认使用 PATH 中的 `spectre` |
+| `CAPLAB_SPECTRE_ENV` | 运行 Spectre 前加载的 shell 脚本，可选；未设置且 PATH 中没有 Spectre 时才使用 `CAPLAB_CADENCE_ENV` |
+| `CAPLAB_LOCK_PREFIX` | 可选的命令前缀，包在每次 Spectre 运行和 Virtuoso 网表生成任务外面，例如站点的排队或信号量命令：`"mylock {resource} --"`（`{resource}` 替换为 `sim:slots` 或 `lib:<LIB>`）；默认不加锁 |
+| `CAPLAB_PATH_MAP` | 导入网表中 include 文件挪了位置时的路径映射 `OLD=NEW`，可选（多项用 `:` 分隔） |
 
 Cadence 与许可证环境由用户提供。GUI 启动会隔离 Python/Tk 库覆盖；从 Maestro 启动则单独保存其原生环境。菜单入口和配置说明见 [docs/CADENCE.md](docs/CADENCE.md)。原生工作流保持不变；tank 分析在开发期间与原生仿真做过交叉验证（数据见 [docs/VALIDATION.md](docs/VALIDATION.md)），仓库检查未运行任何原生工具。
 
@@ -145,14 +159,25 @@ python3 -m caplab.demo
 python3 -m caplab.tank_example
 python3 -m caplab.thermo_example [--tank] [OUT_DIR]
 python3 -m unittest discover -s tests -p 'test_*.py'
+
+# 网表级运行（需要你自己的 Spectre；--dry-run 只写出网表）
+./tank-scan-lab.sh --ds-import tests/data/ds_split_tb.scs --dry-run
+./tank-scan-lab.sh --ds-import <input.scs | results-folder | LIB CELL> [--select ROLE=PATH ...] \
+    [--port P N] [--common NET ...] [--sweep MAIN_CODE[=0:15]] [--fix AUX_CODE=3] [--out DIR] [--json]
+./tank-scan-lab.sh --headless --netlist circuit.scs --tb tb.scs --subckt TOP --port P N [--port2 P2 N2] \
+    [--common S] --roles roles.json --code-param MAIN_CODE --codes 0:15 --out DIR
+./tank-scan-lab.sh --tank --import-ds <source>     # 打开 Import DS design 窗口并载入来源
+./tank-scan-lab.sh --open-tb LIB CELL --dump out.json | --apply edits.json [--dry-run]
 ```
 
-`caplab.demo` 重新生成两个 C/Q 合成示例文件，`caplab.tank_example` 重新生成 `examples/ideal_tank.json`，`caplab.thermo_example` 重新生成 `examples/thermo8_cq.json`，加 `--tank` 时另外写出 8 位 tank 工作簿。`--context` 为 Maestro 内部启动上下文入口，不是通用网表运行器。无 `DISPLAY` 时 Tk 测试会跳过；完整 UI 测试须使用分配给你的显示。完整测试包含依赖 NumPy 的 Z11 用例。没有无图形的原生仿真 CLI。
+`caplab.demo` 重新生成两个 C/Q 合成示例文件，`caplab.tank_example` 重新生成 `examples/ideal_tank.json`，`caplab.thermo_example` 重新生成 `examples/thermo8_cq.json`，加 `--tank` 时另外写出 8 位 tank 工作簿。`--context` 为 Maestro 内部启动上下文入口，不是通用网表运行器。`--headless` 和 `--ds-import` 自己调用 Spectre（不需要 Tk 和显示器），写出 `tank_scan.json`、`tank_scan_points.csv`、`tank_scan_modules.csv` 和原始采样；`--ds-import ... --json` 以 JSON 输出识别出的方案。参数与输出格式见 [docs/TANK_SCAN.md](docs/TANK_SCAN.md#netlist-level-headless-run-no-virtuoso-no-display)。无 `DISPLAY` 时 Tk 测试会跳过；完整 UI 测试须使用分配给你的显示。完整测试包含依赖 NumPy 的 Z11 用例；依赖 Spectre 的检查只在 `CAPLAB_TEST_SPECTRE=1` 时运行。
 
 ## 限制
 
 - Resonance / tank 的数值是 DC 工作点上的小信号结果，即**起振**分析；稳态振荡频率、摆幅、增益压缩和相噪需要大信号（HB / 瞬态）仿真。f0 处的数值在相邻两个采样点之间插值，需要更高精度时使用 **Refine sweep at each f0**。
 - 端口 2 的结果假定栅极（或输出）接在 P2/N2 上，一端口量按端口 2 开路计算。gm·Z21 使用低频 gm；栅极极性接反时增益为负。
+- DS 导入对角色和层级展开用的是启发式规则，每行都显示置信度，置信度低的行请核对。特殊核心（差分对拆在两个 subckt 里、Colpitts 等）需要用 `--select` 指定。端口 2 只对栅极接在独立网络上的差分对自动识别。从 LIB CELL 生成网表需要你自己的 Virtuoso。
+- **Open existing TB** 只改副本的顶层原理图，不运行 CDF 回调，不自动布线，也不能增删 test。
 - C 步进 / INL / DNL 在所选分量的绘图码范围上做端点拟合，由已保存的 C 值计算，不另行仿真。
 - 保存频谱按复导纳线性插值，不外推；粗网格可能漏掉窄带或高 Q 谐振。
 - 浮地 P/N 分解是端口等效量，不是物理电容清单；各部分 Q 不可相加。
@@ -172,8 +197,8 @@ python3 -m unittest discover -s tests -p 'test_*.py'
 
 ## RF-FIELDWORK
 
-- 总站（全部工具、演示片与项目进展）：https://rf-fieldwork.pages.dev/?lang=zh
-- 本工具介绍页（含配音演示片）：https://rf-fieldwork.pages.dev/tank/?lang=zh
+- 总站（全部工具、演示片与项目进展）：https://rf-fieldwork.com/?lang=zh
+- 本工具介绍页（含配音演示片）：https://rf-fieldwork.com/tank/?lang=zh
 
 其他开源工具：
 

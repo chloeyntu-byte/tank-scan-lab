@@ -81,3 +81,23 @@ Screenshots 08–16 were taken from this repository's application on a TigerVNC 
 The core plot area occupies more than 60% of the main horizontal pane at 1600×1000. The footer and measurement controls remain mapped inside a 1280×800 window. Large settings lists retain their scrollbars. Empty, running and completed states were inspected in the real GUI.
 
 Native library/PDK compatibility, licensed simulation and real Maestro menu callbacks remain user-environment validation items. The Z11 GUI combination of Python 3.6 / Tk 8.5 / compatible Matplotlib was not available here. Core UI tests passed on Python 3.6.8 / Tk 8.5.13; the full GUI suite passed on Python 3.11.15 / Tk 8.6.13. Z11 numerical paths also passed on Python 3.6. No package or system component was installed.
+
+## v1.3.0 netlist runs, DS import, API 1.1
+
+New tests: `tests/test_headless.py` (netlist rewrite, probes, indicator polynomials, three-net samples, multi-parameter codes), `tests/test_tank_tail.py` (analytic tail-current pair with and without the common node, asymmetric tank, transformer-coupled core plus a common node), `tests/test_ds_import.py` and `tests/test_ds_import_ui.py` (parsing, flattening, short merging, roles, ports, codes, sources, path mapping, remembered choices, environment and lock prefix; the Import DS design window), `tests/test_direct_tb.py` (private copy, edits, SKILL generation, against a fake backend), and single-port Q, `f_eval` and public-API cases in `tests/test_tank_port2.py`. Test netlists in `tests/data/` are synthetic or anonymised DS netlists with ideal level-1 device stand-ins.
+
+The suite has 226 tests:
+
+| Interpreter | Display | Result |
+|---|---|---|
+| Python 3.6.8 / Tk 8.5 (system) | none | 211 pass, 15 skip (Tk tests, Spectre) |
+| Python 3.6.8 / Tk 8.5 (system) | private Xvnc | 224 pass, 2 skip (optional Z11 GUI test without Matplotlib; Spectre) |
+| Python 3.13 / Tk 8.6, no NumPy | none | 208 pass, 18 skip |
+| Python 3.13 / Tk 8.6, no NumPy | private Xvnc | 221 pass, 5 skip (3 NumPy-based Z11 tests, Z11 GUI, Spectre) |
+
+With `CAPLAB_TEST_SPECTRE=1` and Spectre available, the flat and split versions of the same DS test circuit also give the same tank-scan results through Spectre (`tests/test_ds_import.py`, relative 1e-9). The Import DS design window was run end to end on `tests/data/ds_split_tb.scs` (detect, Spectre run through a user-supplied `CAPLAB_LOCK_PREFIX`, results window); native cross-checks on real designs are summarised in docs/TANK_SCAN.md and used the developer's own device models, which are not part of this repository.
+
+New screenshots (taken from the anonymised test netlist only):
+
+- `screenshots/19-ds-import.png`: Import DS design with the detected split hierarchy, roles, ports, tail node and code sweep.
+- `screenshots/20-ds-import-results.png`: its tank-scan results in the Tank Scan view.
