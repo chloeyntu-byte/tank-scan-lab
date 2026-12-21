@@ -19,6 +19,7 @@ FLAT = os.path.join(DATA, 'ds_flat_tb.scs')
 SPLIT = os.path.join(DATA, 'ds_split_tb.scs')
 PRIM = os.path.join(DATA, 'ds_prim_tb.scs')
 XFMR = os.path.join(DATA, 'ds_xfmr_tb.scs')
+PARAM = os.path.join(DATA, 'ds_split_param_tb.scs')
 
 
 def read(path):
@@ -385,6 +386,159 @@ class Environment(unittest.TestCase):
                 os.environ.pop('CAPLAB_LOCK_PREFIX', None)
             else:
                 os.environ['CAPLAB_LOCK_PREFIX'] = old_lock
+
+
+class Parameters(unittest.TestCase):
+    """DUT subckt parameters and parameterized inlined containers (ds_split_param_tb.scs: same circuit as
+    ds_split_tb.scs, values passed as parameters)."""
+
+    def test_substitute_keeps_keys(self):
+        self.assertEqual(D.substitute('w=w l=0.1u', {'w': '40u'}), 'w=(40u) l=0.1u')
+        self.assertEqual(D.substitute('c=cc*2 m=1', {'cc': 'CV'}), 'c=(CV)*2 m=1')
+        self.assertEqual(D.substitute('r=a==b', {'b': '1'}), 'r=a==(1)')
+
+    def test_wrapper_carries_dut_parameters(self):
+        d = design(PARAM)
+        self.assertEqual(d.expanded_paths, ['Active_TOP', 'Passive_TOP'])
+        w = d.wrapper_text()
+        self.assertIn('    parameters CV=10f WG=4u\n', w)                    # DUT defaults
+        self.assertIn('C0 (OUTP OUTN) capacitor c=(CV)', w)                 # inlined Active_TOP: cc=CV
+        self.assertIn('GM (OUTN OUTP SN VSS) VCO_DUT_GM w=(WG)', w)         # kept module: w=w -> WG
+        self.assertIn('MB (SN VDC VSS VSS) nmos_t w=100u l=0.2u', w)        # a key is never substituted
+        self.assertIn('L_TANK (VDD OUTN OUTP) VCO_DUT_IND_TANK l=(0.5n)', w)  # inlined Passive_TOP default
+        tb = d.tb_text()
+        self.assertIn('DUT (MAIN_B0 MAIN_B1 OUTN OUTP VDC VDD 0) TSL_DUT CV=50f WG=40u\n', tb)   # instance overrides
+        kept = design(PARAM, keep=['Active_TOP'])
+        self.assertIn('VCO_DUT_ACTIVE cc=CV w=WG', kept.wrapper_text())
+        # the headless engine accepts the wrapper (parameters line) and the instance with parameters
+        out = tmpdir(self)
+        argv, _ = D.write_inputs(d, out)
+        m = headless.build(headless._parser().parse_args(argv), load(os.path.join(out, 'ds_roles.json')))
+        self.assertEqual(sorted(m['members']), ['C0', 'CT_MAIN', 'GM', 'L_TANK', 'MB'])
+
+    def test_override_in_parent_scope_defaults_in_own_scope(self):
+        d = design(PARAM)
+        node = d.nodes['Active_TOP']
+        self.assertEqual(d._subst_for(node, {'CV': '7f', 'WG': '1u'}), {'cc': '(7f)', 'w': '(1u)'})
+        node.sub.params['k'] = 'cc*2'           # a default refers to a sibling parameter (its instance value)
+        try:
+            self.assertEqual(d._subst_for(node, None)['k'], '(CV)*2')
+            self.assertEqual(d._subst_for(node, {'CV': '7f'})['k'], '((7f))*2')
+        finally:
+            del node.sub.params['k']
+
+    @unittest.skipUnless(os.environ.get('CAPLAB_TEST_SPECTRE') == '1', 'set CAPLAB_TEST_SPECTRE=1 to run Spectre')
+    def test_inlined_equals_reference_spectre(self):
+        res = {}
+        for name, path, opts in (('inlined', PARAM, {}), ('keep_passive', PARAM, {'keep': ['Passive_TOP']}),
+                                 ('keep_active', PARAM, {'keep': ['Active_TOP']}), ('plain', SPLIT, {})):
+            out = tmpdir(self)
+            argv, _ = D.write_inputs(design(path, **opts), out)
+            rc = headless.run(argv + ['--points', '81', '--lock-prefix', 'none'], log=lambda m: None)
+            self.assertEqual(rc, 0, name)
+            res[name] = load(os.path.join(out, 'tank_scan.json'))['points']
+        self.assertEqual(len(res['inlined']), 4)
+        # the non-inlined containers (parameters passed by the instance) and the hard-coded circuit agree
+        for other, keys in (('keep_passive', ('f0_Hz', 'margin')), ('keep_active', ('f0_Hz',)),
+                            ('plain', ('f0_Hz', 'margin', 'Rp_loaded_ohm', 'gm_ref_S', 'G_loss_S', 'G_neg_S'))):
+            self.assertEqual(len(res[other]), len(res['inlined']))
+            for a, b in zip(res['inlined'], res[other]):
+                self.assertTrue(a['available'] and b['available'])
+                for key in keys:
+                    self.assertAlmostEqual(a[key] / b[key], 1.0, places=6, msg='%s %s' % (other, key))
+
+
+class Registers(unittest.TestCase):
+    def test_only_missing_registers_are_replaced(self):
+        root = tmpdir(self)
+        va = os.path.join(root, 'lib', 'aux_reg', 'veriloga', 'veriloga.va')
+        os.makedirs(os.path.dirname(va))
+        write(va, '`include "disciplines.vams"\nmodule aux_reg(b1, b0, vdd, vss);\nendmodule\n')
+        text = read(SPLIT).replace('include "ds_common_models.scs"', 'include "%s"' % os.path.join(DATA, 'ds_common_models.scs'))
+        text = text.replace('parameters MAIN_CODE=1', 'parameters MAIN_CODE=1 AUX_CODE=2')
+        text += ('REG_aux (AUX_B1 AUX_B0 VDD 0) aux_reg WIDTH=2 DEC_CODE=AUX_CODE INVERT=0\n'
+                 'ahdl_include "%s"\n' % va)
+        path = os.path.join(root, 'tb.scs')
+        write(path, text)
+        d = design(path)
+        self.assertEqual(sorted(r['instance'] for r in d.registers), ['REG_aux', 'REG_main'])
+        tb = d.tb_text()
+        self.assertIn('REG_main (MAIN_B1 MAIN_B0 VDD 0) TSL_REG_W2 DEC_CODE=MAIN_CODE INVERT=0', tb)
+        self.assertIn('REG_aux (AUX_B1 AUX_B0 VDD 0) aux_reg WIDTH=2 DEC_CODE=AUX_CODE INVERT=0', tb)
+        self.assertIn('ahdl_include "%s"' % va, tb)
+        self.assertEqual(d.replaced_registers, ['TSL_REG_W2'])
+        self.assertEqual([w for w in d.warnings if w.startswith('register')],
+                         ['register REG_main: Verilog-A source not found, replaced by an ideal bit driver TSL_REG_W2 '
+                          '(MSB first, bit = V(vdd) when set)'])
+        regs = {r['instance']: r for r in d.registers}
+        missing = ['/nonexistent/lib/isf_decimal_register/veriloga/veriloga.va']
+        self.assertEqual([r['instance'] for r in D.missing_registers(d, missing, [va])], ['REG_main'])
+        self.assertEqual([r['instance'] for r in D.missing_registers(d, [], [va])], [])
+        # an unmatched missing file: only registers that no present source declares
+        self.assertEqual([r['instance'] for r in D.missing_registers(d, ['/x/renamed.va'], [va])], ['REG_main'])
+        self.assertIn('aux_reg', D.ahdl_modules(va))
+        self.assertTrue(regs)
+
+
+class OutputFolders(unittest.TestCase):
+    def test_names_are_sanitized_and_confined(self):
+        base = tmpdir(self)
+        for bad in ('../x', 'a/b', '/abs', '..', '.', 'a\\b', 'x y;rm -rf ~', ''):
+            comp = D.safe_component(bad)
+            self.assertRegex(comp, r'^[A-Za-z0-9_.-]+$')
+            self.assertNotIn('..', comp)
+            path = D.safe_dir(base, bad, 'CELL', '20261221-000000')
+            self.assertEqual(os.path.dirname(path), os.path.realpath(base), bad)
+        self.assertEqual(D.safe_component('VCO_TB-1.2'), 'VCO_TB-1.2')
+        # a name that resolves outside the base (symlink planted in it) is refused
+        outside = tmpdir(self)
+        os.symlink(outside, os.path.join(base, 'link'))
+        with self.assertRaises(D.DSImportError):
+            D.safe_dir(base, 'link')
+        d = design(SPLIT)
+        d.dut.master = '../../evil/x'          # hostile subckt name
+        run = D.default_run_dir(d, base)
+        self.assertEqual(os.path.dirname(run), os.path.realpath(base))
+        self.assertRegex(os.path.basename(run), r'^_+evil_x_\d{8}-\d{6}$')
+
+    def test_generated_netlist_folder(self):
+        root = tmpdir(self)
+        old = D.choices_dir
+        D.choices_dir = lambda: os.path.join(root, 'choices')
+        self.addCleanup(setattr, D, 'choices_dir', old)
+        seen = {}
+
+        def fake_generate(lib, cell, workspace, folder, log=None, **kw):
+            seen['folder'] = folder
+            raise D.DSImportError('stop here')
+        old_gen, old_find = D.generate_netlist, D.find_source
+        D.generate_netlist = fake_generate
+        D.find_source = lambda source, workspace=None, cds_lib=None: (None, {'lib': source[0], 'cell': source[1], 'results_roots': []})
+        self.addCleanup(setattr, D, 'generate_netlist', old_gen)
+        self.addCleanup(setattr, D, 'find_source', old_find)
+        with self.assertRaises(D.DSImportError):
+            D.import_design(['../../LIB', 'a/b'], workspace=root)
+        self.assertEqual(os.path.dirname(seen['folder']), os.path.realpath(root))
+        self.assertRegex(os.path.basename(seen['folder']), r'^netlist_[A-Za-z0-9_.-]+$')
+
+
+class Points(unittest.TestCase):
+    def test_points_at_least_two(self):
+        with mock_stderr():
+            with self.assertRaises(SystemExit):
+                D._parser().parse_args(['--ds-import', FLAT, '--points', '1'])
+            with self.assertRaises(SystemExit):
+                D._parser().parse_args(['--ds-import', FLAT, '--points', 'x'])
+        self.assertEqual(D._parser().parse_args(['--ds-import', FLAT, '--points', '2']).points, 2)
+        d = design(FLAT, points=1)
+        with self.assertRaises(D.DSImportError):
+            d.freq_settings()
+
+
+def mock_stderr():
+    from unittest import mock
+    return mock.patch('sys.stderr')
+
 
 if __name__ == '__main__':
     unittest.main()

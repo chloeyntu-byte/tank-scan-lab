@@ -773,20 +773,29 @@ class Design(object):
         return out
 
     def _subst_for(self, node, outer):
-        if not node.sub.params:
-            return outer
+        """Parameter values of an inlined container (lexical scope, as Spectre): its own defaults with the
+        instance overrides applied; an override is evaluated in the parent's scope (outer), a default only
+        sees its sibling parameters and the globals.  Names that are not parameters of the container keep
+        referring to the testbench globals."""
         vals = OrderedDict((k, v) for k, v in node.sub.params.items())
-        for k, v in node.elem.params.items():
-            if k in vals:
-                vals[k] = v
-        for k in list(vals):
-            vals[k] = substitute(vals[k], outer) if outer else vals[k]
+        given = [k for k in node.elem.params if k in vals]
+        for k in given:
+            v = node.elem.params[k]
+            vals[k] = substitute(v, outer) if outer else v
         for _ in range(5):
-            for k in list(vals):
-                vals[k] = substitute(vals[k], {kk: vv for kk, vv in vals.items() if kk != k})
-        merged = dict(outer or {})
-        merged.update(vals)
-        return merged
+            for k in vals:
+                if k not in given:
+                    vals[k] = substitute(vals[k], {kk: vv for kk, vv in vals.items() if kk != k})
+        shadow = sorted(set(self.dut_sub.params) - set(vals))
+        if shadow:
+            used = set()
+            for e in node.sub.elems:
+                used.update(re.findall(r'(?<![\w.])[A-Za-z_]\w*(?!\s*=(?!=))', e.ptext))
+            clash = [n for n in shadow if n in used]
+            if clash:
+                self.warnings.append('%s refers to %s, which is not its own parameter but is a parameter of the DUT '
+                                     'subckt: inlined into the wrapper it takes the DUT value' % (node.path, ', '.join(clash)))
+        return vals
 
     def merge_shorts(self, elems):
         """Collapse zero-volt shorts by net merging; returns (elements, {net: representative}, merged list)."""
@@ -1227,7 +1236,10 @@ class Design(object):
             start = f / 3.0 if f else 1e9
         if stop is None:
             stop = f * 3.0 if f else 30e9
-        return {'start': float(start), 'stop': float(stop), 'points': int(o.get('points') or 201),
+        points = int(o.get('points') or 201)
+        if points < 2:
+            raise DSImportError('points must be at least 2 (got %d)' % points)
+        return {'start': float(start), 'stop': float(stop), 'points': points,
                 'sweep': o.get('sweep_kind') or 'log', 'refine': o.get('refine', True) is not False,
                 'f_ref': o.get('f_ref', '10M'), 'f_eval': o.get('f_eval'), 'guess_Hz': f, 'guess_source': self.f_source}
 
@@ -1306,6 +1318,9 @@ class Design(object):
             ('; inlined ' + ', '.join(self.expanded_paths)) if self.expanded_paths else '',
             ('; %d zero-volt shorts merged' % len(self.merged)) if self.merged else '')]
         lines.append('subckt %s %s' % (WRAPPER, ' '.join(spins)))
+        if self.dut_sub.params:
+            # the DUT's own parameters (defaults; the testbench instance keeps its overrides)
+            lines.append('    parameters %s' % ' '.join('%s=%s' % kv for kv in self.dut_sub.params.items()))
         # pins whose net was merged into another net: connect through a 0 V source? Keep electrical identity:
         # a merged pin is renamed by merge_shorts only when it is not a pin, so pins always survive.
         for item in self.elems:
@@ -1331,14 +1346,14 @@ class Design(object):
         """Top level of the original netlist: DUT -> TSL_DUT, includes resolved, analyses/saves/ic dropped."""
         out = ['simulator lang=spectre',
                '// Testbench of %s for Tank Scan Lab (DUT %s -> %s)' % (self.net.path or 'netlist', self.dut.name, WRAPPER)]
-        missing_ahdl = []
+        missing_ahdl, found_ahdl = [], []
         replaced = set()
         for kind, x in self.net.top:
             if kind == 'subckt':
                 continue
             if kind == 'elem':
                 if x is self.dut:
-                    out.append('%s (%s) %s' % (x.name, ' '.join(x.nodes), WRAPPER))
+                    out.append(('%s (%s) %s %s' % (x.name, ' '.join(x.nodes), WRAPPER, x.ptext)).rstrip())
                     continue
                 if x.master in ANALYSES or x.master in ('info',) or x.name in ('saveOptions',):
                     continue
@@ -1366,12 +1381,14 @@ class Design(object):
                         missing_ahdl.append(m.group(2))
                         continue
                     raise DSImportError('included file not found: %s (map the path with --path-map OLD=NEW)' % m.group(2))
+                if word == 'ahdl_include':
+                    found_ahdl.append(path)
                 out.append('%s "%s"%s' % (word, path, m.group(3)))
                 continue
             out.append(x)
         text = '\n'.join(out) + '\n'
         if missing_ahdl:
-            text, replaced = replace_registers(text, self, missing_ahdl)
+            text, replaced = replace_registers(text, self, missing_ahdl, found_ahdl)
         self.replaced_registers = sorted(replaced)
         return text
 
@@ -1393,7 +1410,8 @@ def substitute(text, values):
     def rep(m):
         name = m.group(0)
         return '(%s)' % values[name] if name in values else name
-    return re.sub(r'(?<![\w.])[A-Za-z_]\w*(?![\w(])', rep, text)
+    # names only: not a function call, not the key of a key=value pair (w=w -> w=(40u))
+    return re.sub(r'(?<![\w.])[A-Za-z_]\w*(?![\w(])(?!\s*=(?!=))', rep, text)
 
 
 def resolve_path(path, base, path_map=None):
@@ -1441,14 +1459,53 @@ def only_ic(path):
     return bool(body) and all(re.match(r'^(ic|nodeset)\b', l) for l in body)
 
 
-def replace_registers(text, design, missing):
-    """Registers whose Verilog-A source is missing -> ideal vcvs bit drivers (same outputs, same code)."""
+def ahdl_modules(path):
+    """Module names declared in a Verilog-A file (empty when unreadable)."""
+    try:
+        with open(path, errors='replace') as stream:
+            return set(re.findall(r'^\s*module\s+([A-Za-z_]\w*)', stream.read(), re.M))
+    except OSError:
+        return set()
+
+
+def source_names(path):
+    """Names an ahdl_include path may stand for: the file name and its library-cell directories
+    (lib/cell/veriloga/veriloga.va -> cell)."""
+    parts = [p for p in path.replace('\\', '/').split('/') if p]
+    names = {os.path.splitext(parts[-1])[0]} if parts else set()
+    names.update(p for p in parts[:-1] if p not in ('veriloga', 'veriloga.va', 'ahdl'))
+    return names
+
+
+def missing_registers(design, missing, found=()):
+    """Registers (Verilog-A instances) whose source is among the missing ahdl_include files.
+
+    A register is missing when a missing path names its master (file or cell directory); a register no
+    present file declares (module MASTER) is also missing when a missing path is left unmatched."""
+    regs = [r for r in design.registers if r['master'] != 'vsource bits']
+    declared = set()
+    for path in found:
+        declared |= ahdl_modules(path) | source_names(path)
+    out, matched = [], set()
+    for reg in regs:
+        hit = [p for p in missing if reg['master'] in source_names(p)]
+        if hit:
+            out.append(reg)
+            matched.update(hit)
+    rest = [p for p in missing if p not in matched]
+    if rest:
+        out += [r for r in regs if r not in out and r['master'] not in declared and r['master'] not in design.net.subckts]
+    return out
+
+
+def replace_registers(text, design, missing, found=()):
+    """Registers whose Verilog-A source is missing -> ideal vcvs bit drivers (same outputs, same code);
+    registers whose source is present are kept."""
+    todo = missing_registers(design, missing, found)
     lines = text.splitlines()
     replaced = set()
     defs = []
-    for reg in design.registers:
-        if reg['master'] == 'vsource bits':
-            continue
+    for reg in todo:
         idx = next((i for i, l in enumerate(lines) if re.match(r'^\s*%s\s*\(' % re.escape(reg['instance']), l)), None)
         if idx is None:
             continue
@@ -1667,6 +1724,33 @@ def generate_netlist(lib, cell, workspace, folder, log=None, maestro_view='maest
 
 # ============================================================================================ run
 
+def safe_component(name, fallback='x'):
+    """One path component built from a design name: only [A-Za-z0-9_.-], no '..', no separators."""
+    s = re.sub(r'[^A-Za-z0-9_.-]', '_', str(name))
+    while '..' in s:
+        s = s.replace('..', '_')
+    s = s.strip('.')
+    return s[:120] or fallback
+
+
+def safe_dir(base, *names):
+    """base/<names joined by '_'>, sanitized; refuses a result that resolves outside base."""
+    base = os.path.realpath(os.path.abspath(base))
+    leaf = '_'.join(safe_component(n) for n in names)
+    path = os.path.realpath(os.path.join(base, leaf))
+    if os.path.dirname(path) != base:
+        raise DSImportError('output folder %s is outside %s' % (path, base))
+    return path
+
+
+def default_run_dir(design, base=None):
+    """Default output folder of a run: <base>/<DUT subckt>_<time> (base: .work/ds_import/runs)."""
+    if base is None:
+        from .model import ROOT
+        base = os.path.join(str(ROOT), '.work', 'ds_import', 'runs')
+    return safe_dir(base, design.dut.master, time.strftime('%Y%m%d-%H%M%S'))
+
+
 def design_key(design):
     src = design.source
     ident = '%s/%s' % (src.get('lib'), src.get('cell')) if src.get('lib') else os.path.dirname(design.net.path or '')
@@ -1884,8 +1968,8 @@ def import_design(source, options=None, workspace=None, cds_lib=None, generate=T
                                                                               ', '.join(info['results_roots']) or 'nothing'))
         if not workspace:
             raise DSImportError('no Maestro netlist of %s/%s found and no workspace (cds.lib) to netlist it' % tuple(source))
-        folder = folder or os.path.normpath(os.path.join(choices_dir(), '..', 'netlist_%s_%s_%s' % (
-            source[0], source[1], time.strftime('%Y%m%d-%H%M%S'))))
+        folder = folder or safe_dir(os.path.dirname(choices_dir()), 'netlist', source[0], source[1],
+                                    time.strftime('%Y%m%d-%H%M%S'))
         path = generate_netlist(source[0], source[1], workspace, os.path.abspath(folder), log)
         info['netlist'] = path
         info['generated'] = True
@@ -1912,6 +1996,11 @@ def run_headless(argv, log=None, stop=None, extra=None):
     return headless.run(argv, log=log, stop=stop)
 
 
+def _points_arg(text):
+    from .headless import points_arg
+    return points_arg(text)
+
+
 def _parser():
     p = argparse.ArgumentParser(prog='tank-scan-lab.sh --ds-import', description='Tank scan of a VCO Design Studio design '
                                 '(netlist, Maestro results directory, or testbench LIB CELL).')
@@ -1933,7 +2022,7 @@ def _parser():
     p.add_argument('--track', action='store_true', help='step several --sweep parameters together (same index)')
     p.add_argument('--start')
     p.add_argument('--stop')
-    p.add_argument('--points')
+    p.add_argument('--points', type=_points_arg, help='frequency points (>= 2)')
     p.add_argument('--no-refine', action='store_true')
     p.add_argument('--f-ref', help='gm reference frequency (default 10M; empty disables)')
     p.add_argument('--f-eval', help='evaluate at this frequency instead of Im Z = 0')
@@ -1971,11 +2060,7 @@ def main(argv=None):
             merged.update(options)
             if saved:
                 design = Design(design.net, merged, design.source)
-        if args.out:
-            out = os.path.abspath(args.out)
-        else:
-            from .model import ROOT
-            out = os.path.join(str(ROOT), '.work', 'ds_import', 'runs', '%s_%s' % (design.dut.master, time.strftime('%Y%m%d-%H%M%S')))
+        out = os.path.abspath(args.out) if args.out else default_run_dir(design)
         path_map = [tuple(x.split('=', 1)) for x in (args.path_map or []) if '=' in x]
         argv_h, plan = write_inputs(design, out, path_map)
         if args.json:

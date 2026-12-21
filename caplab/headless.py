@@ -365,6 +365,32 @@ def resolve_environment(args):
     return ', '.join(notes)
 
 
+def spectre_command(spectre):
+    """--spectre / CAPLAB_SPECTRE as a shell-safe word list: a command with options ("spectre +aps") keeps
+    its words, every word is quoted, so shell syntax in the value is never executed.  An existing file
+    (a path with spaces) is one word."""
+    if os.path.isfile(str(spectre)):
+        return shlex.quote(str(spectre))
+    try:
+        words = shlex.split(str(spectre))
+    except ValueError as ex:
+        raise HeadlessError('bad Spectre command %r: %s' % (spectre, ex))
+    if not words:
+        raise HeadlessError('empty Spectre command')
+    return ' '.join(shlex.quote(w) for w in words)
+
+
+def points_arg(text):
+    """argparse type of --points: an integer >= 2 (a sweep needs both ends)."""
+    try:
+        n = int(str(text).strip())
+    except ValueError:
+        raise argparse.ArgumentTypeError('--points expects an integer >= 2, got %r' % (text,))
+    if n < 2:
+        raise argparse.ArgumentTypeError('--points must be at least 2 (got %d)' % n)
+    return n
+
+
 def run_spectre(args, folder, text, circuit):
     os.makedirs(folder, exist_ok=True)
     open(os.path.join(folder, 'tsl_circuit.scs'), 'w').write(circuit)
@@ -373,7 +399,8 @@ def run_spectre(args, folder, text, circuit):
     if env == 'auto':
         env = None
     cmd = ('source %s >/dev/null 2>&1; ' % shlex.quote(env) if env else '') + \
-          'cd %s && %s -64 +escchars -format nutascii -raw tsl.raw tsl.scs > spectre.log 2>&1' % (shlex.quote(folder), args.spectre)
+          'cd %s && %s -64 +escchars -format nutascii -raw tsl.raw tsl.scs > spectre.log 2>&1' % (
+              shlex.quote(folder), spectre_command(args.spectre))
     full = shlex.split(args.lock_prefix or '') + ['bash', '-c', cmd]
     t0 = time.time()
     stop = getattr(args, 'stop_event', None)
@@ -587,7 +614,7 @@ def _parser():
     p.add_argument('--code-sets', help='JSON list of {parameter: value} per point (instead of --code-param)')
     p.add_argument('--start', default='1G')
     p.add_argument('--stop', default='10G')
-    p.add_argument('--points', default='121')
+    p.add_argument('--points', default=121, type=points_arg, help='frequency points (>= 2)')
     p.add_argument('--sweep', choices=('log', 'linear'), default='log')
     p.add_argument('--f-ref', default='10M', help='low gm reference frequency (empty to disable)')
     p.add_argument('--no-refine', action='store_true', help='skip the second run around each f0')

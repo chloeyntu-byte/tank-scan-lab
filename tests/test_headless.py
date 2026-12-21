@@ -69,6 +69,47 @@ class Read(unittest.TestCase):
         self.assertEqual(rows[1][1]['DUT.TSLP0:p'], 1 + 0j)
 
 
+
+class Safety(unittest.TestCase):
+    def test_spectre_value_is_quoted(self):
+        self.assertEqual(headless.spectre_command('spectre'), 'spectre')
+        self.assertEqual(headless.spectre_command('spectre +aps'), 'spectre +aps')
+        tmp = tempfile.mkdtemp(prefix='tsl_hl_')
+        self.addCleanup(__import__('shutil').rmtree, tmp, True)
+        exe = os.path.join(tmp, 'my tools', 'spectre')
+        os.makedirs(os.path.dirname(exe))
+        open(exe, 'w').close()
+        self.assertEqual(headless.spectre_command(exe), "'%s'" % exe)
+        self.assertEqual(headless.spectre_command('spectre; touch x'), "'spectre;' touch x")
+        self.assertEqual(headless.spectre_command('$(touch x)'), "'$(touch' 'x)'")
+        with self.assertRaises(headless.HeadlessError):
+            headless.spectre_command('')
+
+    def test_no_shell_injection_through_spectre(self):
+        import shutil
+        tmp = tempfile.mkdtemp(prefix='tsl_hl_')
+        self.addCleanup(shutil.rmtree, tmp, True)
+        flag = os.path.join(tmp, 'pwned')
+        folder = os.path.join(tmp, "run 1; touch '%s'" % flag)
+        a = SimpleNamespace(spectre='/bin/true; touch %s; $(touch %s)' % (flag, flag), env_script=None, lock_prefix='')
+        with self.assertRaises(headless.HeadlessError):
+            headless.run_spectre(a, folder, '', '')
+        self.assertFalse(os.path.exists(flag))
+        self.assertTrue(os.path.isfile(os.path.join(folder, 'tsl.scs')))
+
+    def test_points_at_least_two(self):
+        from unittest import mock
+        base = ['--netlist', 'n', '--tb', 't', '--subckt', 'S', '--port', 'P', 'N', '--out', 'o']
+        self.assertEqual(headless._parser().parse_args(base).points, 121)
+        self.assertEqual(headless._parser().parse_args(base + ['--points', '2']).points, 2)
+        with mock.patch('sys.stderr'):
+            for bad in ('1', '0', '-3', 'many'):
+                with self.assertRaises(SystemExit):
+                    headless._parser().parse_args(base + ['--points', bad])
+        g, a, b = headless.grid(args(points=2, sweep='log', f_ref=''))
+        self.assertEqual(g, [2e9, 8e9])
+
+
 if __name__ == '__main__':
     unittest.main()
 

@@ -93,6 +93,21 @@ class Window(unittest.TestCase):
         self.assertIn('Netlists written', w.status.get())
 
 
+    def test_points_and_hostile_names(self):
+        w = self.win
+        d = self.show(os.path.join(DATA, 'ds_flat_tb.scs'))
+        before = w.design.freq_settings()['points']
+        w.points.set('1')
+        w.apply_sim()
+        self.assertIn('at least 2', w.status.get())
+        self.assertEqual(w.design.freq_settings()['points'], before)
+        d.dut.master = '../../x/y'           # the default output folder stays inside the run root
+        w.out_dir.set('')
+        w.set_design(d)
+        out = w.out_dir.get()
+        self.assertEqual(os.path.dirname(out), os.path.realpath(self.tmp))
+        self.assertNotIn('..', os.path.basename(out))
+
 class Page(unittest.TestCase):
     def test_page_from_samples(self):
         from caplab.ds_import_ui import page_from_samples

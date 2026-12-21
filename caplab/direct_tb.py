@@ -1092,9 +1092,47 @@ def _ignore_copy(directory, names):
     return {n for n in names if n.endswith(('.cdslck', '.lck', '~')) or '.cdslck.' in n}
 
 
-def rebind_setup(setup_dir, src_lib, src_cell, dst_lib, dst_cell):
-    """Point tests that ran on src_lib/src_cell at the copy. Returns the design views they use."""
-    views = set()
+def _state_tests(setup_dir, src_lib, src_cell):
+    """{test: view} of the tests in active.state whose design is src_lib/src_cell."""
+    out = {}
+    tree = ET.parse(os.path.join(setup_dir, 'active.state'))
+    for test in tree.iter('Test'):
+        for field in test.iter('field'):
+            if field.get('Name') != 'designInfo' or not field.text:
+                continue
+            try:
+                info = parse_skill(field.text)
+            except ValueError:
+                continue
+            if isinstance(info, list) and len(info) >= 3 and info[0] == src_lib and info[1] == src_cell:
+                out[test.get('Name')] = str(info[2])
+    return out
+
+
+def setup_views(setup_dir, src_lib, src_cell):
+    """Design views used by the tests that run on src_lib/src_cell (active.state and maestro.sdb)."""
+    views = set(_state_tests(setup_dir, src_lib, src_cell).values())
+    tree = ET.parse(os.path.join(setup_dir, 'maestro.sdb'))
+    for opts in tree.iter('tooloptions'):
+        values = {}
+        for option in opts.findall('option'):
+            value = option.find('value')
+            if value is not None and (option.text or '').strip() in ('lib', 'cell', 'view'):
+                values[(option.text or '').strip()] = value
+        if 'lib' in values and 'cell' in values and values['lib'].text == src_lib and values['cell'].text == src_cell:
+            if 'view' in values and values['view'].text:
+                views.add(values['view'].text)
+    return sorted(views)
+
+
+def rebind_setup(setup_dir, src_lib, src_cell, dst_lib, dst_cell, views=None):
+    """Point tests that ran on src_lib/src_cell at the copy. Returns the design views of the retargeted tests.
+
+    views: only tests whose design view is in this set are retargeted (views that exist in the copy);
+    the other tests keep pointing at the original.  None retargets every test."""
+    allowed = None if views is None else set(views)
+    state_view = _state_tests(setup_dir, src_lib, src_cell)
+    done = set()
     state = os.path.join(setup_dir, 'active.state')
     tree = ET.parse(state)
     changed = False
@@ -1106,7 +1144,9 @@ def rebind_setup(setup_dir, src_lib, src_cell, dst_lib, dst_cell):
         except ValueError:
             continue
         if isinstance(info, list) and len(info) >= 3 and info[0] == src_lib and info[1] == src_cell:
-            views.add(str(info[2]))
+            if allowed is not None and str(info[2]) not in allowed:
+                continue
+            done.add(str(info[2]))
             info = [dst_lib, dst_cell] + [str(x) for x in info[2:]]
             field.text = '(' + ' '.join(sq(x) for x in info) + ')'
             changed = True
@@ -1115,20 +1155,28 @@ def rebind_setup(setup_dir, src_lib, src_cell, dst_lib, dst_cell):
     sdb = os.path.join(setup_dir, 'maestro.sdb')
     tree = ET.parse(sdb)
     changed = False
+    owner = {}
+    for test in tree.iter('test'):
+        for opts in test.iter('tooloptions'):
+            owner[opts] = (test.text or '').strip()
     for opts in tree.iter('tooloptions'):
         values = {}
         for option in opts.findall('option'):
             value = option.find('value')
             if value is not None and (option.text or '').strip() in ('lib', 'cell', 'view'):
                 values[(option.text or '').strip()] = value
-        if 'lib' in values and 'cell' in values and values['lib'].text == src_lib and values['cell'].text == src_cell:
-            values['lib'].text, values['cell'].text = dst_lib, dst_cell
-            if 'view' in values and values['view'].text:
-                views.add(values['view'].text)
-            changed = True
+        if not ('lib' in values and 'cell' in values and values['lib'].text == src_lib and values['cell'].text == src_cell):
+            continue
+        view = values['view'].text if 'view' in values and values['view'].text else state_view.get(owner.get(opts))
+        if allowed is not None and view is not None and view not in allowed:
+            continue
+        values['lib'].text, values['cell'].text = dst_lib, dst_cell
+        if view:
+            done.add(view)
+        changed = True
     if changed:
         tree.write(sdb, encoding='utf-8', xml_declaration=True)
-    return sorted(views)
+    return sorted(done)
 
 
 def copy_config(src_dir, dst_dir, src_lib, src_cell, dst_lib, dst_cell):
@@ -1203,14 +1251,20 @@ class DirectTB:
                 from .maestro_runtime import clone_setup_without_history
                 info['history_entries_removed'] = clone_setup_without_history(str(src / self.mae_view), str(dst / self.mae_view))
                 info['copied'].append(self.mae_view)
-                for view in rebind_setup(str(dst / self.mae_view), self.lib, self.cell, to_lib, name):
+                # copy the design views first; only tests whose view exists in the copy are retargeted,
+                # the others keep running on the original (docs/DIRECT_TB.md, Limits)
+                present = []
+                for view in setup_views(str(dst / self.mae_view), self.lib, self.cell):
                     if view == self.sch_view or (dst / view).exists():
-                        continue
-                    if (src / view / 'expand.cfg').is_file():
+                        present.append(view)
+                    elif (src / view / 'expand.cfg').is_file():
                         copy_config(str(src / view), str(dst / view), self.lib, self.cell, to_lib, name)
                         info['copied'].append(view)
+                        present.append(view)
                     else:
-                        info['warnings'].append('tests use view {} of the original, which was not copied'.format(view))
+                        info['warnings'].append('tests use view {} of the original, which was not copied; they keep '
+                                                'pointing at the original'.format(view))
+                info['retargeted_views'] = rebind_setup(str(dst / self.mae_view), self.lib, self.cell, to_lib, name, present)
             else:
                 info['warnings'].append('no {} view: only the schematic was copied'.format(self.mae_view))
         except Exception:

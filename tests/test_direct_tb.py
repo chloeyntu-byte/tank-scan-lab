@@ -5,6 +5,7 @@ import os
 import re
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -399,6 +400,47 @@ class PrivateCopy(unittest.TestCase):
         tb = D.DirectTB(FakeBackend(self.root), '/ctx', 'Lib', 'Cell')
         tb.make_copy('Lib', 'Cell_TSL_2')
         self.assertEqual(tb.apply({'schematic': {'params': {'I0': {'q': '15'}}}})['status'], 'nothing_to_do')
+
+    def test_test_on_uncopied_view_keeps_the_original(self):
+        """docs/DIRECT_TB.md: a test whose design view is neither the schematic nor a config is not
+        retargeted; it keeps pointing at the original (active.state and maestro.sdb)."""
+        mae = self.src / 'maestro'
+        state = mae / 'active.state'
+        state.write_text(state.read_text().replace('</statedb>', (
+            '\t<Test Name="T3">\n\t\t<component Name="adeInfo" Type="skillTable">adeinfo\n'
+            '\t\t\t<field Name="designInfo" Type="list">("Lib" "Cell" "layout_x" "spectre")</field>\n'
+            '\t\t</component>\n\t</Test>\n</statedb>')))
+        sdb = mae / 'maestro.sdb'
+        sdb.write_text(sdb.read_text().replace('\t\t</tests>', (
+            '\t\t\t<test>T3\n\t\t\t\t<tooloptions>\n'
+            '\t\t\t\t\t<option>cell<value>Cell</value></option>\n'
+            '\t\t\t\t\t<option>lib<value>Lib</value></option>\n'
+            '\t\t\t\t</tooloptions>\n\t\t\t</test>\n'
+            '\t\t\t<test>T4\n\t\t\t\t<tooloptions>\n'
+            '\t\t\t\t\t<option>cell<value>Cell</value></option>\n'
+            '\t\t\t\t\t<option>lib<value>Lib</value></option>\n'
+            '\t\t\t\t\t<option>view<value>extracted</value></option>\n'
+            '\t\t\t\t</tooloptions>\n\t\t\t</test>\n\t\t</tests>')))
+        before = tree_hash(self.src)
+        tb = D.DirectTB(FakeBackend(self.root), '/ctx', 'Lib', 'Cell')
+        info = tb.make_copy('Lib', 'Cell_TSL_3')
+        dst = Path(self.root) / 'Lib' / 'Cell_TSL_3'
+        self.assertEqual(info['copied'], ['schematic', 'maestro', 'config'])
+        self.assertEqual(info['retargeted_views'], ['config'])
+        self.assertEqual(len(info['warnings']), 2)
+        self.assertTrue(all('keep pointing at the original' in w for w in info['warnings']))
+        state = (dst / 'maestro' / 'active.state').read_text()
+        self.assertIn('("Lib" "Cell_TSL_3" "config" "spectre")', state)
+        self.assertIn('("Lib" "Cell" "layout_x" "spectre")', state)          # T3 untouched
+        root = ET.fromstring((dst / 'maestro' / 'maestro.sdb').read_text())
+        cells = {}
+        for test in root.iter('test'):
+            opts = {o.text.strip(): o.find('value').text for o in test.iter('option')}
+            cells[test.text.strip()] = (opts['lib'], opts['cell'])
+        self.assertEqual(cells, {'T1': ('Lib', 'Cell_TSL_3'), 'T2': ('Other', 'DUT'),
+                                 'T3': ('Lib', 'Cell'), 'T4': ('Lib', 'Cell')})
+        self.assertFalse((dst / 'layout_x').exists() or (dst / 'extracted').exists())
+        self.assertEqual(tree_hash(self.src), before)
 
 
 class CommandLine(unittest.TestCase):

@@ -328,7 +328,7 @@ class DSImportWindow(tk.Toplevel):
         gen = '  (netlisted now with Virtuoso, read-only)' if src.get('generated') else ''
         self.source_note.set('%s  ->  netlist %s%s' % (where, d.net.path, gen))
         if not self.out_dir.get() or self.out_dir.get().startswith(self.run_root):
-            self.out_dir.set(os.path.join(self.run_root, '%s_%s' % (d.dut.master, time.strftime('%Y%m%d-%H%M%S'))))
+            self.out_dir.set(D.default_run_dir(d, self.run_root))
         self.status.set('Ready: check the detected roles, then Run.')
 
     def fill(self):
@@ -503,6 +503,9 @@ class DSImportWindow(tk.Toplevel):
         except ValueError:
             self.status.set('Start / stop / points: e.g. 2G, 12G, 201')
             return
+        if points < 2:
+            self.status.set('Points must be at least 2.')
+            return
         fr = self.plan['frequency']
         if abs(start - fr['start']) > 1e-6 * start:
             o['start'] = start
@@ -523,10 +526,14 @@ class DSImportWindow(tk.Toplevel):
         if self.worker and self.worker.is_alive():
             self.status.set('A job is running.')
             return
-        out = self.out_dir.get().strip() or os.path.join(self.run_root, '%s_%s' % (self.design.dut.master, time.strftime('%Y%m%d-%H%M%S')))
-        if os.path.isdir(out) and os.listdir(out) and not dry:
-            out = os.path.join(self.run_root, '%s_%s' % (self.design.dut.master, time.strftime('%Y%m%d-%H%M%S')))
-            self.out_dir.set(out)
+        try:
+            out = self.out_dir.get().strip() or D.default_run_dir(self.design, self.run_root)
+            if os.path.isdir(out) and os.listdir(out) and not dry:
+                out = D.default_run_dir(self.design, self.run_root)
+                self.out_dir.set(out)
+        except D.DSImportError as ex:
+            self.status.set(str(ex))
+            return
         design = self.design
         self.stop_event.clear()
         self.progress.start(12)
