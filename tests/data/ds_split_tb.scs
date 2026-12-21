@@ -1,0 +1,82 @@
+// Generated for: spectre
+// Anonymised excerpt of a VCO Design Studio split-hierarchy testbench (--hierarchy split: Active_TOP /
+// Passive_TOP, per-module split tank nets joined by zero-volt iprobe shorts).  Same circuit as ds_flat_tb.scs.
+simulator lang=spectre
+global 0
+parameters MAIN_CODE=1 F_GUESS=10G VDD=1.0 VDC=0.6
+include "ds_common_models.scs"
+subckt VCO_DUT_INV IN OUT VDD VSS
+    MP (OUT IN VDD VDD) pmos_t w=4u l=0.1u
+    MN (OUT IN VSS VSS) nmos_t w=2u l=0.1u
+ends VCO_DUT_INV
+subckt VCO_DUT_CTB0_MAIN N P SW VDD VSS
+    INV (SW SWG VDD VSS) VCO_DUT_INV
+    MSW (BOT_N SWG BOT_P VSS) nmos_t w=20u l=0.1u
+    RBN (SW BOT_N) resistor r=20k
+    RBP (SW BOT_P) resistor r=20k
+    CN (N BOT_N) capacitor c=100f
+    CP (P BOT_P) capacitor c=100f
+ends VCO_DUT_CTB0_MAIN
+subckt VCO_DUT_CTB1_MAIN N P SW VDD VSS
+    INV (SW SWG VDD VSS) VCO_DUT_INV
+    MSW (BOT_N SWG BOT_P VSS) nmos_t w=40u l=0.1u
+    RBN (SW BOT_N) resistor r=20k
+    RBP (SW BOT_P) resistor r=20k
+    CN (N BOT_N) capacitor c=200f
+    CP (P BOT_P) capacitor c=200f
+ends VCO_DUT_CTB1_MAIN
+subckt VCO_DUT_CT_MAIN B0 B0_N B0_P B1 B1_N B1_P VDD VSS
+    IB0 (B0_N B0_P B0 VDD VSS) VCO_DUT_CTB0_MAIN
+    IB1 (B1_N B1_P B1 VDD VSS) VCO_DUT_CTB1_MAIN
+ends VCO_DUT_CT_MAIN
+subckt VCO_DUT_GM DN DP S VSS
+    MN2 (DN DP S VSS) nmos_t w=40u l=0.1u
+    MN1 (DP DN S VSS) nmos_t w=40u l=0.1u
+ends VCO_DUT_GM
+subckt VCO_DUT_ACTIVE MAIN_B0 MAIN_B1 OUTN__B0 OUTN__B1 OUTN__C0 OUTN__GM \
+        OUTP__B0 OUTP__B1 OUTP__C0 OUTP__GM VDC VDD VSS
+    CT_MAIN (MAIN_B0 OUTN__B0 OUTP__B0 MAIN_B1 OUTN__B1 OUTP__B1 VDD VSS) \
+        VCO_DUT_CT_MAIN
+    C0 (OUTP__C0 OUTN__C0) capacitor c=50f
+    GM (OUTN__GM OUTP__GM SN VSS) VCO_DUT_GM
+    MB (SN VDC VSS VSS) nmos_t w=100u l=0.2u
+ends VCO_DUT_ACTIVE
+subckt VCO_DUT_IND_TANK CT N P
+    RPLDB (N CT) resistor r=2000
+    RSLDB (N zLDB) resistor r=1.2
+    RPLDA (P CT) resistor r=2000
+    RSLDA (P zLDA) resistor r=1.2
+    LDB (zLDB CT) inductor l=0.5n
+    LDA (zLDA CT) inductor l=0.5n
+    KDADB mutual_inductor coupling=-0.2 ind1=LDA ind2=LDB
+ends VCO_DUT_IND_TANK
+subckt VCO_DUT_PASSIVE OUTN__B0 OUTN__B1 OUTN__C0 OUTN__GM OUTN__OUT \
+        OUTP__B0 OUTP__B1 OUTP__C0 OUTP__GM OUTP__OUT VDD__CT
+    L_TANK (VDD__CT OUTN__OUT OUTP__OUT) VCO_DUT_IND_TANK
+    SHORT_OUTP__GM (OUTP__OUT OUTP__GM) iprobe
+    SHORT_OUTP__C0 (OUTP__OUT OUTP__C0) iprobe
+    SHORT_OUTP__B0 (OUTP__OUT OUTP__B0) iprobe
+    SHORT_OUTP__B1 (OUTP__OUT OUTP__B1) iprobe
+    SHORT_OUTN__GM (OUTN__OUT OUTN__GM) iprobe
+    SHORT_OUTN__C0 (OUTN__OUT OUTN__C0) iprobe
+    SHORT_OUTN__B0 (OUTN__OUT OUTN__B0) iprobe
+    SHORT_OUTN__B1 (OUTN__OUT OUTN__B1) iprobe
+ends VCO_DUT_PASSIVE
+subckt VCO_DUT MAIN_B0 MAIN_B1 OUTN OUTP VDC VDD VSS
+    Active_TOP (MAIN_B0 MAIN_B1 OUTN__B0 OUTN__B1 OUTN__C0 OUTN OUTP__B0 \
+        OUTP__B1 OUTP__C0 OUTP VDC VDD VSS) VCO_DUT_ACTIVE
+    Passive_TOP (OUTN__B0 OUTN__B1 OUTN__C0 OUTN OUTN__OUT OUTP__B0 \
+        OUTP__B1 OUTP__C0 OUTP OUTP__OUT VDD) VCO_DUT_PASSIVE
+ends VCO_DUT
+DUT (MAIN_B0 MAIN_B1 OUTN OUTP VDC VDD 0) VCO_DUT
+REG_main (MAIN_B1 MAIN_B0 VDD 0) isf_decimal_register WIDTH=2 \
+        DEC_CODE=MAIN_CODE INVERT=0
+VBIAS_SRC (VDC 0) vsource dc=VDC type=dc
+VDD_SRC (VDD 0) vsource dc=VDD type=dc
+simulatorOptions options reltol=1e-4 vabstol=1e-6 iabstol=1e-12 temp=27 \
+    tnom=27 gmin=1e-12 sensfile="../psf/sens.output"
+hb  (  OUTP  OUTN  )  hb  fundfreqs=[F_GUESS]  maxharms=[9]
++   errpreset=conservative  oscic=lin  pinnode=OUTP  pinnodeminus=OUTN
+save OUTP OUTN VDD VDD_SRC:p
+saveOptions options save=allpub
+ahdl_include "/nonexistent/lib/isf_decimal_register/veriloga/veriloga.va"

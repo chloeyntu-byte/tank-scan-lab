@@ -13,6 +13,10 @@ Definitions (differential P-N admittance, Y_d = I_d / (V_P - V_N)):
   gm = Re(Y12 + Y21) / 2 and its self terms the loading: g_load = Re(Y11 + Y22) / 2
   (per side, at the device terminals; for an ideal cross-coupled pair gm is the
   terminal gm and g_load is gds plus gate-input loss).
+* Common nodes (API 1.1): when the core's sources sit on a node that is not at AC ground
+  (tail-current VCO), that node is measured as an extra net X1..Xk with its own
+  excitation; Y is then n x n and the cancelled stamp gm (V_g - V_S) appears on
+  [d][g] and [d][S].  Without it the identified P/N cross terms read about gm/2.
 * G_neg follows the usual gm-cancellation tank scan: the low-frequency terminal gm
   (real cross terms at the lowest simulated frequency, e.g. the 10 MHz reference
   point) is cancelled under the actual floating state at f0 (= gm/2 for a
@@ -189,41 +193,89 @@ def sample_admittances(sample, plan, roles):
     modules = {name: 2 * s.conjugate() / norm for name, s in power.items()}
     out = {'available': True, 'frequency_Hz': f, 'modules': modules, 'module_role': role_of, 'vp': rec['vp'], 'vn': rec['vn'],
            'total': sum(modules.values()), 'input_total': 1 / vd, 'gm': {}}
-    # gm cores: effective admittance on the measurement nets (P, N and, with port 2, P2, N2),
-    # identified from the raw native excitations (two, or four with port 2).
-    from .loss_native import port_states
-    from .linalg import solve
+    # gm cores: effective admittance on the measurement nets (P, N, with port 2 also P2, N2, and any
+    # common nodes X1..Xk), identified from the raw native excitations (one per measurement net).
+    from .loss_native import port_states, net_labels
+    from .linalg import solve, kron_reduce
+    nets = net_labels(plan)
+    n = len(nets)
+    port2 = bool(plan.get('port2'))
     gm_names = sorted({label[pr['instance']] for pr in probes if role_of.get(label.get(pr['instance'])) == 'gm'})
-    states = port_states(sample)
-    n = len(states[0][0]) if states else 0
-    if gm_names and (len(states) < 2 or len(states) != n):
+    states = port_states(sample, plan)
+    if gm_names and (len(states) < 2 or len(states) != n or any(len(v) != n for v, pins, src in states)):
         return {'available': False, 'frequency_Hz': f,
                 'reason': 'gm-core analysis needs every native excitation (run with two-port separation).'}
-    v_now = [rec['vp'], rec['vn']] + list(rec.get('v2') or ())
+    v_now = list(rec.get('v') or [rec['vp'], rec['vn']] + list(rec.get('v2') or ()))
     out['v'] = v_now
+    out['nets'] = nets
     for name in gm_names:
         vmat_t = [list(v) for v, pins, src in states]                      # states x nets
         imat_t = []
         for v, pins, src in states:
             cur = [0j] * n
             for index, probe in enumerate(probes):
-                if label.get(probe['instance']) == name and probe['net'] in PORT_NETS[:n]:
-                    cur[PORT_NETS.index(probe['net'])] += complex(*pins[str(index)][2:4])
+                if label.get(probe['instance']) == name and probe['net'] in nets:
+                    cur[nets.index(probe['net'])] += complex(*pins[str(index)][2:4])
             imat_t.append(cur)
         yt = solve(vmat_t, imat_t)                                        # V^T Y^T = I^T
         if yt is None:
             return {'available': False, 'frequency_Hz': f,
                     'reason': 'The native excitations do not identify the gm core admittance (singular node states).'}
         y = [[yt[j][i] for j in range(n)] for i in range(n)]
-        touched = {PORT_NETS.index(pr['net']) for pr in probes
-                   if label.get(pr['instance']) == name and pr['net'] in PORT_NETS[:n]}
-        ctrl = (2, 3) if n == 4 and touched & {2, 3} else (0, 1)
+        touched = {nets.index(pr['net']) for pr in probes
+                   if label.get(pr['instance']) == name and pr['net'] in nets}
+        ctrl = (2, 3) if port2 and touched & {2, 3} else (0, 1)
+        # Cancelled cross terms: every off-diagonal term on all measured nets, so with a common
+        # (tail) node the stamp gm (V_gate - V_S) is captured on [d][g] and [d][S].
         g_neg = cross_conductance_matrix(off_diagonal(y), v_now)
         out['gm'][name] = {'Y': y, 'ctrl': ctrl, 'gm_S': transconductance(y, ctrl).real,
                            'gload_S': (y[0][0] + y[1][1]).real / 2,
                            'G_neg_S': g_neg, 'G_load_S': modules[name].real + g_neg,
-                           'touches_PN': bool(touched & {0, 1})}
+                           'touches_PN': bool(touched & {0, 1}), 'nets': nets}
+    # Isolated port impedances of passive modules (e.g. each winding side of a transformer with the
+    # other side open): identified from the same states when every terminal of the module that is not
+    # on a measurement net sits at AC ground (zero voltage in all states).
+    out['single'] = {}
+    if len(states) == n and n >= 2 and all(len(v) == n for v, pins, src in states):
+        for name in sorted({label.get(pr['instance'], pr['instance']) for pr in probes}):
+            if role_of.get(name) == 'gm':
+                continue
+            mine = [(i, pr) for i, pr in enumerate(probes) if label.get(pr['instance'], pr['instance']) == name]
+            vmax = max(abs(x) for v, pins, src in states for x in v) or 1.0
+            if any(pr['net'] not in nets and abs(complex(*pins[str(i)][:2])) > 1e-9 * vmax
+                   for v, pins, src in states for i, pr in mine):
+                continue  # a terminal on an internal net: not identifiable from the port states
+            touched = sorted({nets.index(pr['net']) for i, pr in mine if pr['net'] in nets})
+            if not touched:
+                continue
+            imat_t = []
+            for v, pins, src in states:
+                cur = [0j] * n
+                for i, pr in mine:
+                    if pr['net'] in nets:
+                        cur[nets.index(pr['net'])] += complex(*pins[str(i)][2:4])
+                imat_t.append(cur)
+            yt = solve([list(v) for v, pins, src in states], imat_t)
+            if yt is None:
+                continue
+            ym = [[yt[j][i] for j in range(n)] for i in range(n)]
+            entry = {}
+            for port, pair in ((1, (0, 1)), (2, (2, 3))):
+                if (port == 1 or port2) and set(pair) <= set(touched):
+                    red = kron_reduce(ym, list(pair))
+                    z = None if red is None else solve(red, [1, -1])
+                    if z is not None:
+                        entry['Z_port%d' % port] = z[0] - z[1]
+            if entry:
+                out['single'][name] = entry
     return out
+
+
+def single_port_q(z):
+    """Q of an isolated port impedance: |Im Z| / Re Z (None when Re Z <= 0)."""
+    if z is None or z.real <= 1e-9 * abs(z):   # lossless within numerical noise: Q undefined
+        return None
+    return abs(z.imag) / z.real
 
 
 def off_diagonal(y, real=False):
@@ -234,7 +286,8 @@ def transconductance(y, ctrl):
     """Per-side differential transconductance from the control nets to the drain nets (P, N).
 
     gm = -(u_D^T Y u_C) / 2 with u = (+1, -1); self terms are excluded when the
-    control nets are the drains themselves (gates on the opposite drains).
+    control nets are the drains themselves (gates on the opposite drains).  Only the
+    drain/gate block is used: columns of common nodes (a tail node S) never enter gm.
     """
     yx = off_diagonal(y) if ctrl == (0, 1) else y
     (a, b), (c, d) = ctrl, (0, 1)
@@ -317,15 +370,22 @@ def sweep_samples(samples, sweep_start):
     return [s for s in samples if s['frequency_Hz'] >= sweep_start * (1 - 1e-9)]
 
 
-def analyze_point(spectrum_samples, loss_samples, plan, roles, mode, sweep_start=None):
-    """Tank-scan results for one register point.
+def analyze_point(spectrum_samples, loss_samples, plan, roles, mode, sweep_start=None, f_eval=None):
+    """Tank-scan results for one register point (public API, see docs/TANK_SCAN.md).
 
     sweep_start excludes the low gm reference sample from the resonance search,
     the f0 bracket and the LC-only crossing; it is still used for gm/gds(f_ref).
     With a gm core and several resonances (e.g. the two modes of a transformer
     tank) f0 is the crossing with the largest startup margin; all are listed.
+    f_eval (Hz): evaluate every quantity at this frequency instead of at Im(Z)=0
+    (e.g. a steady-state HB frequency); 'f0_Hz' then holds f_eval.
     """
     search = sweep_samples(spectrum_samples or [], sweep_start)
+    if f_eval is not None:
+        found = found_at(search, float(f_eval))
+        res = _analyze_at(found, spectrum_samples, loss_samples, plan, roles, mode, sweep_start)
+        res['evaluated_at'] = 'given frequency'
+        return res
     if mode != 'active' or not loss_samples or not plan or len(search) < 2:
         return _analyze_at(None, spectrum_samples, loss_samples, plan, roles, mode, sweep_start)
     found = [r for r in find_resonances(search) if r.get('available')]
@@ -345,6 +405,23 @@ def analyze_point(spectrum_samples, loss_samples, plan, roles, mode, sweep_start
     return best
 
 
+def found_at(samples, f):
+    """A 'found' record at a given frequency: complex Z of the saved two-port, linearly interpolated in Y."""
+    from .resonance import _impedance, _KEYS
+    rows = sorted(samples, key=lambda r: float(r['frequency_Hz']))
+    xs = [float(r['frequency_Hz']) for r in rows]
+    if len(xs) < 2 or not xs[0] <= f <= xs[-1]:
+        return {'available': False, 'reason': 'The evaluation frequency lies outside the saved sweep.'}
+    i = max(1, min(len(xs) - 1, next(k for k in range(1, len(xs)) if xs[k] >= f)))
+    t = (f - xs[i - 1]) / (xs[i] - xs[i - 1])
+    v = [float(rows[i - 1][k]) + t * (float(rows[i][k]) - float(rows[i - 1][k])) for k in _KEYS]
+    z = _impedance(f, v)
+    if z is None:
+        return {'available': False, 'reason': 'Floating P/N impedance is undefined at the evaluation frequency.'}
+    return {'available': True, 'frequency_Hz': f, 'Z_real_ohm': z.real, 'Z_imag_ohm': z.imag,
+            'kind': 'given frequency', 'bracket_Hz': [xs[i - 1], xs[i]], 'estimated': True}
+
+
 def _analyze_at(found, spectrum_samples, loss_samples, plan, roles, mode, sweep_start=None):
     res = {'available': False, 'mode': mode}
     search = sweep_samples(spectrum_samples or [], sweep_start)
@@ -354,8 +431,10 @@ def _analyze_at(found, spectrum_samples, loss_samples, plan, roles, mode, sweep_
         res['reason'] = found.get('reason', 'No resonance in the simulated range.')
         return res
     f0 = found['frequency_Hz']
+    z_found = complex(found['Z_real_ohm'], found.get('Z_imag_ohm') or 0.0)
     res.update(f0_Hz=f0, bracket_Hz=found['bracket_Hz'], Z_real_ohm=found['Z_real_ohm'],
-               G_net_S=(1 / found['Z_real_ohm']) if found['Z_real_ohm'] else None)
+               Z_imag_ohm=found.get('Z_imag_ohm'), evaluated_at='f0 (Im Z = 0)',
+               G_net_S=(1 / z_found).real if abs(z_found) else None)
     if not loss_samples or not plan:
         if mode == 'active':
             res['reason'] = 'gm analysis needs native module currents: run in Tank scan mode.'
@@ -456,6 +535,19 @@ def _analyze_at(found, spectrum_samples, loss_samples, plan, roles, mode, sweep_
             item.update(G_S=gk + neg, G_neg_S=neg, gm_S=_interp(per[lo]['gm'][name]['gm_S'], per[hi]['gm'][name]['gm_S'], t),
                         gload_S=_interp(per[lo]['gm'][name]['gload_S'], per[hi]['gm'][name]['gload_S'], t))
         item['share_pct'] = 100 * item['G_S'] / g_loss if g_loss > 0 else None
+        w = 2 * math.pi * f0
+        item['Q_in_circuit'] = abs(bk) / item['G_S'] if item['G_S'] > 1e-9 * abs(bk) else None
+        if bk > 0:
+            item['C_F'] = bk / w
+        elif bk < 0:
+            item['L_H'] = -1 / (w * bk)
+        for port in (1, 2):
+            key = 'Z_port%d' % port
+            za, zb = (per[k].get('single', {}).get(name, {}).get(key) for k in (lo, hi))
+            if za is not None and zb is not None:
+                z = _interp(za, zb, t)
+                item['Z_single_port%d_ohm' % port] = [z.real, z.imag]
+                item['Q_single_port%d' % port] = single_port_q(z)
         contrib.append(item)
     res['contributions'] = contrib
     res['shares_valid'] = g_loss > 0 and all(c['G_S'] >= -1e-6 * g_loss for c in contrib)
@@ -467,7 +559,7 @@ def _analyze_at(found, spectrum_samples, loss_samples, plan, roles, mode, sweep_
 
 
 def loop_gain(spectrum_samples, per, xs, lo, hi, t, gm_ref, res):
-    """Startup loop gain gm * Z, as in the VCO design system's tank scan.
+    """Startup loop gain gm * Z, as in VCO Design Studio's tank scan.
 
     Each gm module adds its own feedback path: gates on the opposite drains ->
     gm * Z11 of the gm-cancelled tank = gm * Rp(LC+loading); gates on port 2
@@ -482,15 +574,20 @@ def loop_gain(spectrum_samples, per, xs, lo, hi, t, gm_ref, res):
     if not any(item['ctrl'] == (2, 3) for item in mods.values()):
         return {'gain': gm_ref * rp if rp else None, 'gain_kind': 'gm*Z11', 'core_gates': 'on P/N'}
     from .twoport import has_port2, full_matrix, z_pair
+    nets = per[0].get('nets') or list(PORT_NETS)
+    full = len(nets) > 4
     kind = 'gm*Z21' if not local else 'gm*Z11 + gm*Z21'
     gates = 'on port 2' if not local else 'on P/N and on port 2'
     pairs = []
     for k in (lo, hi):
         s = min(spectrum_samples or [{}], key=lambda r: abs(r.get('frequency_Hz', 0) - xs[k]))
-        if abs(s.get('frequency_Hz', 0) - xs[k]) > 1e-9 * xs[k] or not has_port2(s):
+        ok = has_full(s, nets) if full else has_port2(s)
+        if abs(s.get('frequency_Hz', 0) - xs[k]) > 1e-9 * xs[k] or not ok:
             return {'gain_kind': kind, 'core_gates': gates,
-                    'gain_reason': 'Saved spectrum has no port-2 matrix at the f0 bracket.'}
-        y = full_matrix(s)
+                    'gain_reason': 'Saved spectrum has no {} matrix at the f0 bracket.'.format('Y_full' if full else 'port-2')}
+        # Cancel on the full measured matrix (all common nodes present) before reducing: the
+        # other nets stay open in the floating port-1 drive below.
+        y = full_matrix_n(s) if full else full_matrix(s)
         for item in mods.values():
             yx = off_diagonal(item['Y'], real=True)
             for i in range(len(yx)):
@@ -498,7 +595,7 @@ def loop_gain(spectrum_samples, per, xs, lo, hi, t, gm_ref, res):
                     y[i][j] -= yx[i][j]
         z = z_pair(y)
         if z is None:
-            return {'gain_kind': kind, 'core_gates': gates, 'gain_reason': 'gm-cancelled 4-port is singular.'}
+            return {'gain_kind': kind, 'core_gates': gates, 'gain_reason': 'gm-cancelled matrix is singular.'}
         pairs.append(z)
     z11 = _interp(pairs[0][0], pairs[1][0], t)
     z21 = _interp(pairs[0][1], pairs[1][1], t)
@@ -506,6 +603,18 @@ def loop_gain(spectrum_samples, per, xs, lo, hi, t, gm_ref, res):
     return {'gain': gain, 'gain_kind': kind, 'core_gates': gates,
             'Z11_off_ohm': [z11.real, z11.imag], 'Z21_off_ohm': [z21.real, z21.imag],
             'gate_ratio': z21.real / z11.real if z11.real else None}
+
+
+def has_full(row, nets=None):
+    """True when a spectrum row carries the full n x n Y of all measurement nets (common nodes)."""
+    return 'Y_full' in row and (nets is None or list(row.get('Y_full_nets') or []) == list(nets))
+
+
+def full_matrix_n(row):
+    """Full ground-referenced Y (order Y_full_nets) of a spectrum row with common nodes."""
+    flat = row['Y_full']
+    n = int(round(math.sqrt(len(flat))))
+    return [[complex(*flat[i * n + j]) for j in range(n)] for i in range(n)]
 
 
 def gain_curve(xs, per, sums):
@@ -626,3 +735,90 @@ def suggested_sweep(rows, points=201):
     span = max(hi - lo, 0.02 * hi)
     return {'simulation_start': lo - 0.6 * span, 'simulation_stop': hi + 0.6 * span,
             'simulation_points': points, 'simulation_sweep': 'linear'}
+
+
+# ------------------------------------------------------------------ public API
+# Stable, versioned entry points for headless callers (docs/TANK_SCAN.md, "Public analysis API").
+# Additions keep the version; a change of meaning or a removal bumps it and is noted in the changelog.
+API_VERSION = '1.1'   # 1.1: common nodes (plan extra_nets, input3 / x<k>_* keys, Y_full); additions only
+RESULT_SCHEMA = 'tank-scan-lab.result/1'
+MODULE_SCHEMA = 'tank-scan-lab.module/1'
+
+POINT_FIELDS = ('available', 'reason', 'warning', 'mode', 'evaluated_at', 'f0_Hz', 'f0_LC_Hz', 'Rp_LC_ohm',
+                'Rp_loaded_ohm', 'G_loss_S', 'G_neg_S', 'G_core_load_S', 'G_LC_S', 'G_other_S', 'margin',
+                'margin_f0', 'Rp_loaded_f0_ohm', 'gm_ref_S', 'gds_ref_S', 'f_ref_Hz', 'gm_f0_S', 'gload_f0_S',
+                'gmRp', 'gain', 'gain_kind', 'core_gates', 'gate_ratio', 'Z11_off_re_ohm', 'Z11_off_im_ohm',
+                'Z21_off_re_ohm', 'Z21_off_im_ohm', 'Q_LC', 'Q_loaded', 'C_eff_F', 'L_eff_H', 'module_sum_error',
+                'net_check_S', 'bracket_rel', 'bracket_lo_Hz', 'bracket_hi_Hz', 'Z_real_ohm', 'Z_imag_ohm')
+MODULE_FIELDS = ('module', 'role', 'G_S', 'B_S', 'share_pct', 'Q_in_circuit', 'C_F', 'L_H', 'G_neg_S', 'gm_S',
+                 'gload_S', 'Q_single_port1', 'Q_single_port2')
+
+
+def result_record(res, identity=None):
+    """One flat row (schema RESULT_SCHEMA) for an analyze_point() result. Missing values are None."""
+    row = {'schema': RESULT_SCHEMA}
+    row.update(identity or {})
+    for key in POINT_FIELDS:
+        row[key] = res.get(key)
+    for key in ('Z11_off', 'Z21_off'):
+        v = res.get(key + '_ohm') or [None, None]
+        row[key + '_re_ohm'], row[key + '_im_ohm'] = v[0], v[1]
+    b = res.get('bracket_Hz') or [None, None]
+    row['bracket_lo_Hz'], row['bracket_hi_Hz'] = b[0], b[1]
+    row['modes'] = res.get('modes')
+    return row
+
+
+def module_records(res, identity=None):
+    """Rows (schema MODULE_SCHEMA), one per module or coupled group, at the evaluation frequency."""
+    out = []
+    for c in res.get('contributions') or []:
+        row = {'schema': MODULE_SCHEMA}
+        row.update(identity or {})
+        row.update({key: c.get(key) for key in MODULE_FIELDS})
+        out.append(row)
+    return out
+
+
+def analyze_samples(spectrum, loss, plan, roles, mode, sweep_start=None, f_eval=None, identity=None):
+    """Packaged headless entry point (API_VERSION).
+
+    spectrum: list of two-port spectrum samples of ONE register point (keys frequency_Hz, Y11_G_S ... Y22_B_S,
+              optional X11_G_S ... X44_B_S with port 2); loss: list of native module-current samples of that point
+              (keys frequency_Hz, input, pins, cm_input, cm_pins and, with port 2, input2 / cm_input2 /
+              p2_input / p2_input2 / p2_pins / p2cm_input / p2cm_input2 / p2cm_pins; with common nodes also
+              input3 / cm_input3 / ... and x<k>_input / x<k>_input2 / x<k>_input3 / x<k>_pins) or None;
+              with common nodes and a port-2 core the spectrum rows carry Y_full / Y_full_nets;
+    plan: {'probes': [{'instance', 'pin', 'net'}], 'port_fixture': 'ground_50ohm_each', 'port2': bool,
+           'extra_nets': ['CAL_X1', ...] (optional common nodes),
+           'instances': [{'id', 'kind', 'cell', 'props'?}]}; roles: {instance id: 'inductor'|'array'|'gm'|'load'|'ignore'};
+    mode: 'active' (gm split) or 'passive'.  Returns {'api_version', 'schema', 'point', 'modules', 'result'}.
+    """
+    res = analyze_point(spectrum, loss, plan, roles, mode, sweep_start, f_eval)
+    return {'api_version': API_VERSION, 'schema': RESULT_SCHEMA, 'point': result_record(res, identity),
+            'modules': module_records(res, identity), 'result': res}
+
+
+def write_results(records, out_dir, stem='tank_scan'):
+    """Write analyze_samples() outputs: <stem>.json (everything), <stem>_points.csv, <stem>_modules.csv."""
+    import csv
+    import os
+    os.makedirs(out_dir, exist_ok=True)
+    points = [r['point'] for r in records]
+    modules = [m for r in records for m in r['modules']]
+
+    def plain(v):
+        if isinstance(v, complex):
+            return [v.real, v.imag]
+        return v
+    payload = {'api_version': API_VERSION, 'schema': RESULT_SCHEMA, 'module_schema': MODULE_SCHEMA,
+               'points': points, 'modules': modules}
+    with open(os.path.join(out_dir, stem + '.json'), 'w') as f:
+        json.dump(payload, f, indent=1, default=plain)
+    for name, rows in (('_points.csv', points), ('_modules.csv', modules)):
+        keys = list(dict.fromkeys(k for r in rows for k in r if k != 'modes'))
+        with open(os.path.join(out_dir, stem + name), 'w', newline='') as f:
+            w = csv.DictWriter(f, fieldnames=keys, extrasaction='ignore')
+            w.writeheader()
+            w.writerows(rows)
+    return os.path.join(out_dir, stem + '.json')

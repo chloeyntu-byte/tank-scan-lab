@@ -1,0 +1,4 @@
+// ideal stand-ins for the PDK devices of the DS test netlists (Spectre level-1 MOS, no PDK needed)
+simulator lang=spectre
+model nmos_t mos1 type=n vto=0.3 kp=400u lambda=0.1
+model pmos_t mos1 type=p vto=-0.3 kp=200u lambda=0.1

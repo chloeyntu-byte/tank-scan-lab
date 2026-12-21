@@ -1,0 +1,12 @@
+simulator lang=spectre
+global 0
+include "ds_common_models.scs"
+include "ds_prim_circuit.scs"
+parameters VDD=1
+VDD_SRC (VDD 0) vsource dc=VDD
+parameters MAIN_CODE=2
+V_main_0 (MAIN_B0 0) vsource dc=VDD*(floor(MAIN_CODE/1)-2*floor(MAIN_CODE/2))
+V_main_1 (MAIN_B1 0) vsource dc=VDD*(floor(MAIN_CODE/2)-2*floor(MAIN_CODE/4))
+DUT (OUTN OUTP MAIN_B1 MAIN_B0 VDD 0) VCO_PRIM
+opts options temp=27 save=selected
+hb (OUTP OUTN) hb oscic=lin fundfreqs=[6.0G] maxharms=[7]

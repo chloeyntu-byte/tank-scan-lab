@@ -122,11 +122,16 @@ class App(tk.Tk):
                 self.ui_theme=tk.StringVar(value='Dark')
                 cb=ttk.Combobox(box,textvariable=self.ui_theme,values=['Dark','Light'],state='readonly',width=6)
                 cb.pack(side='left',padx=(0,10));cb.bind('<<ComboboxSelected>>',lambda e:self.set_ui_theme(self.ui_theme.get().lower()))
+            # VCO Design Studio / TB Generator design -> netlist-level tank scan, in its own window.
+            self.dsimportbutton=ttk.Button(box,text='Import DS design...',style='Ghost.TButton',command=self.open_ds_import);self.dsimportbutton.pack(side='left',padx=4)
+            # Explicit, separate mode: an existing TB copied into a private cell and edited there.
+            self.opentbbutton=ttk.Button(box,text='Open existing TB...',style='Ghost.TButton',command=self.open_existing_tb);self.opentbbutton.pack(side='left',padx=(4,8))
             for label,fn in [('New workbook',self.new),('Open workbook',self.open),('Save workbook',self.save)]:
                 ttk.Button(box,text=label,command=fn).pack(side='left',padx=4)
-        if self.tank_app:fw.header(self.surface,'Tank Scan Lab','N-port + cap array + gm: f0, Rp, gm, startup gain',product='cap',right=global_actions).pack(fill='x')
+        if self.tank_app:fw.header(self.surface,'Tank Scan Lab','f0, Rp, gm, startup margin',product='cap',right=global_actions).pack(fill='x')
         else:fw.header(self.surface,'Cap Array Lab','C/Q and resonance',product='cap',right=global_actions).pack(fill='x')
         top=self.surface
+        self.direct_windows=[];self.ds_windows=[]
         pages=ttk.Frame(self.surface,padding=(12,0,12,5));pages.pack(fill='x')
         for label,fn in [('New page',self.new_page),('Rename',self.rename_current_page),('Duplicate',self.copy_page),('Delete',self.delete_current_page)]:ttk.Button(pages,text=label,command=fn,style='Danger.TButton' if label=='Delete' else 'TButton').pack(side='right',padx=3)
         self.pagebook=ttk.Notebook(pages,height=1);self.pagebook.pack(side='left',fill='x',expand=True);self.page_frames={}
@@ -1200,7 +1205,29 @@ class App(tk.Tk):
                 ttk.Button(editor,text='Save bindings',command=store).pack(pady=5)
             ttk.Button(box,text='Edit generated config text...',command=edit_config).pack(fill='x')
 
+    def open_existing_tb(self):
+        """Existing TB as a private copy, in its own window; pages, workbooks and the measurement Run are unaffected."""
+        from .direct_tb_ui import OpenTBDialog, DirectTBWindow
+        project=copy.deepcopy(self.project)
+        def opened(lib,cell,sch,mae,to_lib,name):
+            try:window=DirectTBWindow(self,project,lib,cell,sch,mae,to_lib,name)
+            except (ValueError,OSError) as exc:return messagebox.showerror('Open existing TB',str(exc),parent=self)
+            self.direct_windows=[w for w in self.direct_windows if w.winfo_exists()]+[window]
+        OpenTBDialog(self,opened)
+
+    def open_ds_import(self,source=None):
+        """Import a DS design (testbench or netlist) and run its tank scan; results open in a Tank Scan view window."""
+        from .ds_import_ui import DSImportWindow
+        window=DSImportWindow(self,source=source)
+        self.ds_windows=[w for w in getattr(self,'ds_windows',[]) if w.winfo_exists()]+[window]
+        return window
+
     def close(self):
+        if any(w.winfo_exists() and w.worker and w.worker.is_alive() for w in getattr(self,'ds_windows',[])):
+            if not messagebox.askyesno('Close workbench','A DS-import tank scan is running; stop it and close?',parent=self):return
+            for w in self.ds_windows:w.stop_event.set()
+        if any(w.winfo_exists() and w.writing for w in getattr(self,'direct_windows',[])):
+            return messagebox.showwarning('Close workbench','Edits are being applied to a private TB copy; wait for it to finish.',parent=self)
         if self.jobs:
             if not messagebox.askyesno('Close workbench','Stop pending work and close the workbench?',parent=self):return
             for job in list(self.jobs.values()):job['backend'].stop()

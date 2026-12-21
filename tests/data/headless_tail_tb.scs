@@ -1,0 +1,8 @@
+simulator lang=spectre
+global 0
+include "headless_tail.scs"
+parameters MAIN_CODE=0 AUX_CODE=0
+VDD_SRC (VDD 0) vsource dc=1
+VC (CODE 0) vsource dc=MAIN_CODE+AUX_CODE
+DUT (OUTP OUTN VDD 0 CODE) TAILVCO
+dcOp dc

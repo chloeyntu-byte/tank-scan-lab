@@ -314,7 +314,9 @@ calResult=errset(progn(
             with self.lock:
                 if self.cancelled.is_set():
                     raise RuntimeError('Stopped by user.')
-                self.process = subprocess.Popen(['/bin/bash', str(wrapper), str(driver), str(script.with_suffix('.log'))],
+                # optional command prefix (e.g. a user-supplied resource lock wrapper), empty by default
+                self.process = subprocess.Popen(list(getattr(self, 'command_prefix', None) or []) +
+                    ['/bin/bash', str(wrapper), str(driver), str(script.with_suffix('.log'))],
                     cwd=self.native_workdir or str(workspace), env=env, stdin=subprocess.DEVNULL,
                     stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
                 proc = self.process

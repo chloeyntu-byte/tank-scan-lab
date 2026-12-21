@@ -1,0 +1,2 @@
+simulator lang=spectre
+ic OUTP=1.0005 OUTN=0.9995

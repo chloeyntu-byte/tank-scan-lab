@@ -1,0 +1,8 @@
+# Reviewed false positives. Format: relative/path:regex applied to the matched text.
+# Each entry is preceded by the reason.
+#
+# The project's own public lab site in the README footer links (not an employer or private domain).
+README.md:rf-fieldwork\.com
+README.zh-CN.md:rf-fieldwork\.com
+# The instance-name hint "CT" + "M" (main capacitor-tuning array) in NAME_HINTS, not a foundry layer word.
+caplab/ds_import.py:^C\x54M$

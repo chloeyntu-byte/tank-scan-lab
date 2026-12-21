@@ -1,0 +1,16 @@
+// synthetic tail-current pair for the headless --common tests (ideal elements only)
+subckt TAILVCO OUTP OUTN VDD VSS CODE
+LP (OUTP zp) inductor l=0.5n
+RSP (zp VDD) resistor r=1.0
+LN (OUTN zn) inductor l=0.5n
+RSN (zn VDD) resistor r=1.0
+CA (OUTP OUTN) capacitor c=0.6p
+RA (OUTP OUTN) resistor r=5000
+G1 (OUTP S OUTN S) vccs gm=15.6m
+G2 (OUTN S OUTP S) vccs gm=15.6m
+RD1 (OUTP S) resistor r=833.333333333333
+RD2 (OUTN S) resistor r=833.333333333333
+LT (S t) inductor l=1n
+CT (t VSS) capacitor c=1p
+RT (t VSS) resistor r=3333.33333333333
+ends TAILVCO

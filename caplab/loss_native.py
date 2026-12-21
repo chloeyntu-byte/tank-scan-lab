@@ -253,46 +253,103 @@ def combine_records(differential, common, plan, port2=()):
     return out
 
 
-def port_states(sample):
-    """Raw excitation states: [(node voltages [P, N, P2, N2], pins, source injection), ...]."""
+INPUT3_KEYS = ('input3', 'cm_input3', 'p2_input3', 'p2cm_input3')
+
+
+def extra_nets(plan):
+    """Labels of the extra measurement nets ("common nodes", e.g. CAL_X1) of a plan, in order."""
+    return list((plan or {}).get('extra_nets') or [])
+
+
+def net_labels(plan):
+    """Measurement nets in matrix order: P, N, [P2, N2], X1..Xk."""
+    return ['CAL_P', 'CAL_N'] + (['CAL_P2', 'CAL_N2'] if (plan or {}).get('port2') else []) + extra_nets(plan)
+
+
+def state_layout(port2, n_extra=0):
+    """Excitations in order (the TSL_MODE / CAL_LOSS_MODE index): [(keys, input3 key, source injection), ...].
+
+    keys = (input, input2, pins) as in STATE_KEYS; the input3 key holds the voltages of the extra nets
+    [Re VX1, Im VX1, ...].  Sources are over the n measurement nets P, N, [P2, N2], X1..Xk: 0 P->N,
+    1 into P, [2 P2->N2, 3 into P2], then one excitation per extra net (1 A into Xk).
+    """
+    base = 4 if port2 else 2
+    n = base + n_extra
     out = []
-    for mode, keys in enumerate(STATE_KEYS):
-        if keys[0] not in sample:
-            break
-        v = [complex(*sample[keys[0]][:2]), complex(*sample[keys[0]][2:4])]
-        if keys[1] in sample:
-            v += [complex(*sample[keys[1]][:2]), complex(*sample[keys[1]][2:4])]
-        out.append((v, sample[keys[2]], SOURCES[mode]))
+    for m in ([0, 1, 2, 3] if port2 else [0, 1]):
+        out.append((STATE_KEYS[m], INPUT3_KEYS[m], tuple(SOURCES[m][:base]) + (0,) * n_extra))
+    for k in range(n_extra):
+        p = 'x%d_' % (k + 1)
+        src = [0] * n
+        src[base + k] = 1
+        out.append(((p + 'input', p + 'input2', p + 'pins'), p + 'input3', tuple(src)))
     return out
 
 
-def _reconstruct_port2(sample, f):
-    """Port 1 floating 1 A drive with port 2 open, from four native excitations.
+def port_states(sample, plan=None):
+    """Raw excitation states: [(node voltages [P, N, P2, N2, X1..], pins, source injection), ...].
 
-    Every node P, N, P2, N2 carries a 50-ohm ground port.  The DUT injection of
-    state k is J_k = s_k - V_k / 50; the combination c with sum c_k J_k = (1, -1, 0, 0)
-    is the requested state, so no fixture current flows into the DUT at port 2.
+    With a plan, port 2 and the extra nets follow plan['port2'] / plan['extra_nets']; without one they
+    are inferred from the sample keys (old data: P/N, or P/N/P2/N2).
+    """
+    if plan is not None:
+        port2, n_extra = bool(plan.get('port2')), len(extra_nets(plan))
+    else:
+        port2 = 'input2' in sample or 'p2_input' in sample
+        n_extra = 0
+        while 'x%d_input' % (n_extra + 1) in sample:
+            n_extra += 1
+    out = []
+    for keys, key3, src in state_layout(port2, n_extra):
+        if keys[0] not in sample:
+            break
+        v = [complex(*sample[keys[0]][:2]), complex(*sample[keys[0]][2:4])]
+        if port2 and keys[1] in sample:
+            v += [complex(*sample[keys[1]][:2]), complex(*sample[keys[1]][2:4])]
+        if n_extra:
+            x = sample.get(key3) or []
+            v += [complex(x[2 * i], x[2 * i + 1]) for i in range(len(x) // 2)]
+        out.append((v, sample[keys[2]], src))
+    return out
+
+
+def _reconstruct_port2(sample, f, plan=None):
+    """Port 1 floating 1 A drive with port 2 and the extra nets open, from n native excitations.
+
+    Every measurement net (P, N, [P2, N2], X1..Xk) carries a 50-ohm ground port.  The DUT injection
+    of state k is J_k = s_k - V_k / 50; the combination c with sum c_k J_k = (1, -1, 0, ..., 0) is the
+    requested state, so no fixture current flows into the DUT at port 2 or at an extra net.
     """
     from .linalg import solve
-    states = port_states(sample)
-    if len(states) != 4 or any(len(v) != 4 for v, pins, src in states):
-        return {'available': False, 'reason': 'Missing a native port-2 excitation.', 'modules': {}, 'frequency_Hz': f, 'estimated': False}
-    jmat = [[states[k][2][n] - states[k][0][n] / 50.0 for k in range(4)] for n in range(4)]
-    c = solve(jmat, [1, -1, 0, 0], rtol=1e-12)
+    if plan is None:
+        plan = {'port2': True}
+    states = port_states(sample, plan)
+    n = len(net_labels(plan))
+    if len(states) != n or any(len(v) != n for v, pins, src in states):
+        return {'available': False, 'reason': 'Missing a native port-2 or common-node excitation.', 'modules': {},
+                'frequency_Hz': f, 'estimated': False}
+    jmat = [[states[k][2][i] - states[k][0][i] / 50.0 for k in range(n)] for i in range(n)]
+    c = solve(jmat, [1, -1] + [0] * (n - 2), rtol=1e-12)
     if c is None:
-        return {'available': False, 'reason': 'Port-1 drive with port 2 open is not identified by the four excitations.',
+        return {'available': False, 'reason': 'Port-1 drive with port 2 / common nodes open is not identified by the excitations.',
                 'modules': {}, 'frequency_Hz': f, 'estimated': False}
-    v = [sum(c[k] * states[k][0][n] for k in range(4)) for n in range(4)]
+    v = [sum(c[k] * states[k][0][i] for k in range(n)) for i in range(n)]
     pins = {}
     for key in sample['pins']:
-        voltage = sum(c[k] * complex(*states[k][1][key][:2]) for k in range(4))
-        current = sum(c[k] * complex(*states[k][1][key][2:4]) for k in range(4))
+        voltage = sum(c[k] * complex(*states[k][1][key][:2]) for k in range(n))
+        current = sum(c[k] * complex(*states[k][1][key][2:4]) for k in range(n))
         pins[key] = [voltage.real, voltage.imag, current.real, current.imag]
-    source_power = 0.5 * sum((v[n] * sum(c[k] * states[k][2][n] for k in range(4)).conjugate()).real for n in range(4))
+    source_power = 0.5 * sum((v[i] * sum(c[k] * states[k][2][i] for k in range(n)).conjugate()).real for i in range(n))
     fixture_power = 0.5 * sum(abs(x) ** 2 for x in v) / 50.0
-    return {'available': True, 'vp': v[0], 'vn': v[1], 'v2': (v[2], v[3]), 'sample': dict(sample, pins=pins),
-            'power': 0.5 * (v[0] - v[1]).real, 'source_power': source_power, 'fixture_power': fixture_power,
-            'coefficients': c, 'condition': 'floating P/N drive, port 2 open, from four native AC excitations'}
+    port2 = bool(plan.get('port2'))
+    out = {'available': True, 'vp': v[0], 'vn': v[1], 'v': v, 'vx': v[4 if port2 else 2:], 'sample': dict(sample, pins=pins),
+           'power': 0.5 * (v[0] - v[1]).real, 'source_power': source_power, 'fixture_power': fixture_power,
+           'coefficients': c,
+           'condition': 'floating P/N drive, port 2 open, from four native AC excitations' if n == 4 and port2 else
+           'floating P/N drive, {}common nodes open, from {} native AC excitations'.format('port 2 and ' if port2 else '', n)}
+    if port2:
+        out['v2'] = (v[2], v[3])
+    return out
 
 
 def reconstruct_sample(sample, plan, f=None):
@@ -305,14 +362,16 @@ def reconstruct_sample(sample, plan, f=None):
     vp = complex(*sample['input'][:2])
     vn = complex(*sample['input'][2:])
     fixture = plan.get('port_fixture', 'none')
-    if fixture == 'ground_50ohm_each' and plan.get('port2'):
-        rec = _reconstruct_port2(sample, f)
+    if fixture == 'ground_50ohm_each' and (plan.get('port2') or extra_nets(plan)):
+        rec = _reconstruct_port2(sample, f, plan)
         if rec['available']:
             balance_error = rec['source_power'] - rec['fixture_power'] - rec['power']
             if abs(balance_error) > 1e-9 * max(abs(rec['source_power']), abs(rec['fixture_power']), abs(rec['power']), 1e-300):
                 return {'available': False, 'reason': 'Native source and fixture power are inconsistent.',
                         'modules': {}, 'frequency_Hz': f, 'estimated': False}
         return rec
+    if extra_nets(plan):
+        raise ValueError('Common-node measurement nets need the ground_50ohm_each fixture.')
     if fixture == 'ground_50ohm_each':
         if 'cm_input' not in sample or 'cm_pins' not in sample:
             return {'available': False, 'reason': 'Missing independent common-mode native AC excitation.',

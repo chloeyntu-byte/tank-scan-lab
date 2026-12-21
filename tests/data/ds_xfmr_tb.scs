@@ -1,0 +1,26 @@
+// transformer-coupled core (Lim type): drains on the primary, gates on the secondary
+simulator lang=spectre
+global 0
+include "ds_common_models.scs"
+parameters VDD=1 VB=0.6
+subckt XFMR P N GP GN CT CTG
+    L1 (P CT) inductor l=0.4n r=1
+    L2 (N CT) inductor l=0.4n r=1
+    L3 (GP CTG) inductor l=0.6n r=1.5
+    L4 (GN CTG) inductor l=0.6n r=1.5
+    K12 mutual_inductor coupling=-0.3 ind1=L1 ind2=L2
+    K13 mutual_inductor coupling=0.7 ind1=L1 ind2=L3
+    K24 mutual_inductor coupling=0.7 ind1=L2 ind2=L4
+ends XFMR
+subckt CORE DP DN GP GN VSS
+    M1 (DP GP VSS VSS) nmos_t w=40u l=0.1u
+    M2 (DN GN VSS VSS) nmos_t w=40u l=0.1u
+ends CORE
+subckt LIM OUTP OUTN VDD VB VSS
+    T1 (OUTP OUTN GP GN VDD VB) XFMR
+    GM (OUTP OUTN GP GN VSS) CORE
+    CT (OUTP OUTN) capacitor c=1p
+ends LIM
+DUT (OUTP OUTN VDD VB 0) LIM
+VDD_SRC (VDD 0) vsource dc=VDD
+VB_SRC (VB 0) vsource dc=VB

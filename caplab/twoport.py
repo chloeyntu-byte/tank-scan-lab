@@ -42,8 +42,11 @@ def row_fields(matrix):
 
 
 def drive(matrix, port=1):
-    """Node voltages for a floating 1 A differential drive at port 1 (or 2), other port open."""
+    """Node voltages for a floating 1 A differential drive at port 1 (or 2), other port open.
+
+    The matrix may carry more nets after P, N, P2, N2 (common nodes); they are left open too."""
     t = [1, -1, 0, 0] if port == 1 else [0, 0, 1, -1]
+    t += [0] * (len(matrix) - 4)
     return solve(matrix, t)
 
 

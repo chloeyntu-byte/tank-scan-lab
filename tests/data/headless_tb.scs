@@ -1,0 +1,10 @@
+simulator lang=spectre
+global 0
+include "headless_tank.scs"
+parameters BANK=0
+VDD_SRC (VDD 0) vsource dc=1
+VC (CODE 0) vsource dc=BANK
+DUT (OUTP OUTN VDD 0 CODE) TANK
+dcOp dc
+hb (OUTP OUTN) hb fundfreqs=[5G] maxharms=[5]
+save OUTP OUTN

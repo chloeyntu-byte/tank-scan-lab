@@ -1,0 +1,24 @@
+// DUT in the flat netlist shape of VCO Design Studio's own netlist: primitive inductor network and gm pair in the DUT
+subckt CT_U N P SW VDD VSS
+    MSW (BOT_N SW BOT_P VSS) nmos_t w=20u l=0.1u
+    CN (N BOT_N) capacitor c=100f
+    CP (P BOT_P) capacitor c=100f
+ends CT_U
+subckt CT_main N P B1 B0 VDD VSS
+    U0 (N P B0 VDD VSS) CT_U
+    U1 (N P B1 VDD VSS) CT_U
+    U2 (N P B1 VDD VSS) CT_U
+ends CT_main
+subckt VCO_PRIM OUTN OUTP MAIN_B1 MAIN_B0 VDD VSS
+RSLDA (OUTP zLDA) resistor r=1.2
+LDA (zLDA VDD) inductor l=0.5n
+RPLDA (OUTP VDD) resistor r=2000
+RSLDB (OUTN zLDB) resistor r=1.2
+LDB (zLDB VDD) inductor l=0.5n
+RPLDB (OUTN VDD) resistor r=2000
+KDADB mutual_inductor coupling=-0.2 ind1=LDA ind2=LDB
+RLOAD (OUTP OUTN) resistor r=50k
+ICT (OUTN OUTP MAIN_B1 MAIN_B0 VDD VSS) CT_main
+MN1 (OUTP OUTN VSS VSS) nmos_t w=40u l=0.1u
+MN2 (OUTN OUTP VSS VSS) nmos_t w=40u l=0.1u
+ends VCO_PRIM

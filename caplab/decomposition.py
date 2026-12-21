@@ -23,7 +23,8 @@ RAW_Y_KEYS = frozenset('Y{}_{}_S'.format(pair, part)
 PORT2_Y_KEYS = frozenset('X{}{}_{}_S'.format(i, j, part)
                          for i in range(1, 5) for j in range(1, 5) for part in ('G', 'B'))
 MEASUREMENT_KEYS = frozenset(('point', 'code', 'frequency_Hz', 'C_F', 'Q',
-                              'G_S', 'B_S', 'status', 'Q_signed', 'decomposition')) | RAW_Y_KEYS | PORT2_Y_KEYS
+                              'G_S', 'B_S', 'status', 'Q_signed', 'decomposition',
+                              'Y_full', 'Y_full_nets')) | RAW_Y_KEYS | PORT2_Y_KEYS   # Y_full*: common-node rows (API 1.1)
 
 
 def result_names(row):

@@ -1,0 +1,71 @@
+// Generated for: spectre
+// Anonymised excerpt of a VCO Design Studio class-B tail testbench (Maestro input.scs, flat hierarchy):
+// 2-bit main array, PDK devices replaced by ideal stand-ins, absolute include paths removed.
+simulator lang=spectre
+global 0
+parameters MAIN_CODE=1 F_GUESS=10G VDD=1.0 VDC=0.6
+include "ds_common_models.scs"
+
+// Cell name: VCO_tail_IND_TANK
+subckt VCO_tail_IND_TANK CT N P
+    RPLDB (N CT) resistor r=2000
+    RSLDB (N zLDB) resistor r=1.2
+    RPLDA (P CT) resistor r=2000
+    RSLDA (P zLDA) resistor r=1.2
+    LDB (zLDB CT) inductor l=0.5n
+    LDA (zLDA CT) inductor l=0.5n
+    KDADB mutual_inductor coupling=-0.2 ind1=LDA ind2=LDB
+ends VCO_tail_IND_TANK
+subckt VCO_tail_INV IN OUT VDD VSS
+    MP (OUT IN VDD VDD) pmos_t w=4u l=0.1u
+    MN (OUT IN VSS VSS) nmos_t w=2u l=0.1u
+ends VCO_tail_INV
+subckt VCO_tail_CTB0_MAIN N P SW VDD VSS
+    INV (SW SWG VDD VSS) VCO_tail_INV
+    MSW (BOT_N SWG BOT_P VSS) nmos_t w=20u l=0.1u
+RBN (SW BOT_N ) resistor r=20k
+
+RBP (SW BOT_P ) resistor r=20k
+
+    CN (N BOT_N) capacitor c=100f
+    CP (P BOT_P) capacitor c=100f
+ends VCO_tail_CTB0_MAIN
+subckt VCO_tail_CTB1_MAIN N P SW VDD VSS
+    INV (SW SWG VDD VSS) VCO_tail_INV
+    MSW (BOT_N SWG BOT_P VSS) nmos_t w=40u l=0.1u
+    RBN (SW BOT_N) resistor r=20k
+    RBP (SW BOT_P) resistor r=20k
+    CN (N BOT_N) capacitor c=200f
+    CP (P BOT_P) capacitor c=200f
+ends VCO_tail_CTB1_MAIN
+subckt VCO_tail_CT_MAIN MAIN\<1\> MAIN\<0\> N \
+        P VDD VSS
+    IB0 (N P MAIN\<0\> VDD VSS) VCO_tail_CTB0_MAIN
+    IB1 (N P MAIN\<1\> VDD VSS) VCO_tail_CTB1_MAIN
+ends VCO_tail_CT_MAIN
+subckt VCO_tail_GM DN DP S VSS
+    MN2 (DN DP S VSS) nmos_t w=40u l=0.1u
+    MN1 (DP DN S VSS) nmos_t w=40u l=0.1u
+ends VCO_tail_GM
+subckt VCO_tail MAIN\<1\> MAIN\<0\> OUTN OUTP VDC VDD VSS
+    L_TANK (VDD OUTN OUTP) VCO_tail_IND_TANK
+    CT_MAIN (MAIN\<1\> MAIN\<0\> OUTN OUTP VDD VSS) \
+        VCO_tail_CT_MAIN
+    C0 (OUTP OUTN) capacitor c=50f
+    GM (OUTN OUTP SN VSS) VCO_tail_GM
+    MB (SN VDC VSS VSS) nmos_t w=100u l=0.2u
+ends VCO_tail
+DUT (MAIN\<1\> MAIN\<0\> OUTN OUTP VDC VDD 0) VCO_tail
+REG_main (MAIN\<1\> MAIN\<0\> VDD 0) \
+        vco_decimal_register_w2 WIDTH=2 DEC_CODE=MAIN_CODE INVERT=0
+VDC_SRC (VDC 0) vsource dc=VDC type=dc
+VDD_SRC (VDD 0) vsource dc=VDD type=dc
+include "ds_ic.scs"
+simulatorOptions options reltol=1e-4 vabstol=1e-6 iabstol=1e-12 temp=27.0 \
+    tnom=27 gmin=1e-12 sensfile="../psf/sens.output"
+hb  (  OUTP  OUTN  )  hb  fundfreqs=[F_GUESS]  maxharms=[9]
++   errpreset=conservative  oscic=lin  pinnode=OUTP  pinnodeminus=OUTN
+modelParameter info what=models where=rawfile
+save OUTP OUTN VDD VDD_SRC:p
+saveOptions options save=allpub
+ahdl_include "/nonexistent/lib/vco_decimal_register_w2/veriloga/veriloga.va"

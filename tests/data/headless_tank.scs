@@ -1,0 +1,12 @@
+// synthetic tank for the headless netlist tests (ideal elements only)
+subckt TANK OUTP OUTN VDD VSS CODE
+LP (OUTP zp) inductor l=0.5n
+RSP (zp VDD) resistor r=1.2
+LN (OUTN zn) inductor l=0.5n
+RSN (zn VDD) resistor r=1.2
+K1 mutual_inductor coupling=0.2 ind1=LP ind2=LN
+CA (OUTP OUTN) capacitor c=1p
+RA (OUTP OUTN) resistor r=2500
+G1 (OUTP VSS OUTN VSS) vccs gm=20m
+G2 (OUTN VSS OUTP VSS) vccs gm=20m
+ends TANK

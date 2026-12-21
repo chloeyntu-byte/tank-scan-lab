@@ -2,7 +2,7 @@
 
 The synthetic records use the native format: four raw excitations (P->N, into P,
 P2->N2, into P2), every module terminal probed, 50-ohm ground ports on all four
-nets, and the 4-port SP matrix.  Expected values follow the VCO design system's
+nets, and the 4-port SP matrix.  Expected values follow VCO Design Studio's
 tank-scan: gm cancelled -> Z_off; G_loss = Re(1/Z11_off), G_neg = G_loss - Re(1/Z11_on),
 gain = gm * Re(Z21_off) at f0.
 """
@@ -209,3 +209,55 @@ class MixedCores(unittest.TestCase):
             self.assertAlmostEqual(r['gain'] / expect, 1, places=2)  # 10 MHz grid: interpolation near resonance
         finally:
             T.modules = base
+
+
+class SinglePortQ(unittest.TestCase):
+    def test_transformer_sides_with_the_other_side_open(self):
+        freqs = [10e6] + [1e9 + k * 5e6 for k in range(3801)]
+        plan, loss, spectrum = records(freqs)
+        r = tank_scan.analyze_point(spectrum, loss, plan, ROLES, 'active', sweep_start=1e9)
+        w = 2 * math.pi * r['f0_Hz']
+        c = {m['module']: m for m in r['contributions']}
+        self.assertAlmostEqual(c['XF']['Q_single_port1'] / (w * L1 / R_SER), 1, places=4)
+        self.assertAlmostEqual(c['XF']['Q_single_port2'] / (w * L2 / R_SER), 1, places=4)
+        self.assertAlmostEqual(c['ARR']['Q_single_port1'] / (w * C1 / G1), 1, places=4)
+        self.assertNotIn('Q_single_port1', c['GM'])        # the core is not a passive port
+        self.assertGreater(c['ARR']['C_F'], 0)
+
+    def test_given_frequency(self):
+        freqs = [10e6] + [1e9 + k * 5e6 for k in range(3801)]
+        plan, loss, spectrum = records(freqs)
+        r = tank_scan.analyze_point(spectrum, loss, plan, ROLES, 'active', sweep_start=1e9, f_eval=4.0e9)
+        self.assertTrue(r['available'], r.get('reason'))
+        self.assertEqual(r['evaluated_at'], 'given frequency')
+        self.assertEqual(r['f0_Hz'], 4.0e9)
+        z11_on = twoport.z_pair(matrix(4.0e9))[0]
+        self.assertAlmostEqual(r['Z_real_ohm'] / z11_on.real, 1, places=3)
+        self.assertLess(abs(r['net_check_S']), 1e-3 * r['G_loss_S'])
+
+
+class PublicAPI(unittest.TestCase):
+    def test_analyze_samples_schema(self):
+        import json, tempfile, os, csv
+        freqs = [10e6] + [1e9 + k * 10e6 for k in range(1901)]
+        plan, loss, spectrum = records(freqs)
+        out = tank_scan.analyze_samples(spectrum, loss, plan, ROLES, 'active', sweep_start=1e9, identity={'code': 0})
+        self.assertEqual(out['api_version'], tank_scan.API_VERSION)
+        p = out['point']
+        self.assertEqual(p['schema'], tank_scan.RESULT_SCHEMA)
+        self.assertEqual(p['code'], 0)
+        for key in tank_scan.POINT_FIELDS:
+            self.assertIn(key, p)
+        self.assertTrue(p['available'])
+        self.assertAlmostEqual(p['margin'], out['result']['margin'])
+        self.assertAlmostEqual(p['Z21_off_re_ohm'], out['result']['Z21_off_ohm'][0])
+        mods = {m['module']: m for m in out['modules']}
+        self.assertEqual(set(mods), {'XF', 'ARR', 'ARR2', 'GM'})
+        self.assertAlmostEqual(sum(m['share_pct'] for m in mods.values()), 100, places=5)
+        self.assertIsNotNone(mods['XF']['Q_single_port2'])
+        with tempfile.TemporaryDirectory() as d:
+            path = tank_scan.write_results([out], d)
+            data = json.load(open(path))
+            self.assertEqual(data['schema'], tank_scan.RESULT_SCHEMA)
+            rows = list(csv.DictReader(open(os.path.join(d, 'tank_scan_modules.csv'))))
+            self.assertEqual(len(rows), 4)
